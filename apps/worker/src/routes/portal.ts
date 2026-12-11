@@ -8,7 +8,7 @@ import {
 } from "@revsoliq/contracts";
 import { renderOtpEmail } from "@revsoliq/email";
 import { authorizeDownloadSession, renewDownloadSession } from "../domain/downloads.js";
-import { parseTenantPolicy } from "../domain/orders.js";
+import { parseTenantPolicy, resolveMaxSessions } from "../domain/orders.js";
 import { sendResendEmail } from "../integrations/resend.js";
 import {
   constantTimeEqualHex,
@@ -451,6 +451,7 @@ portalRoutes.get("/order", async (c) => {
        e.policy_snapshot AS policy_snapshot,
        ol.title AS line_title,
        a.id AS asset_id,
+       a.kind AS asset_kind,
        a.display_name AS asset_name,
        a.version AS asset_version,
        a.bytes AS asset_bytes,
@@ -470,6 +471,7 @@ portalRoutes.get("/order", async (c) => {
       policy_snapshot: string;
       line_title: string;
       asset_id: string;
+      asset_kind: string;
       asset_name: string;
       asset_version: string;
       asset_bytes: number;
@@ -498,7 +500,7 @@ portalRoutes.get("/order", async (c) => {
   const nowIso = new Date().toISOString();
   const items = entitlementsRows.results.map((r) => {
     const policy = parseTenantPolicy(r.policy_snapshot);
-    const maxSessions = r.max_sessions_override ?? policy.maxDownloadSessionsPerAsset;
+    const maxSessions = resolveMaxSessions(r.max_sessions_override, policy.maxDownloadSessionsPerAsset);
     const assetSessions = sessionsRows.results.filter(
       (s) => s.entitlement_id === r.entitlement_id && s.asset_id === r.asset_id
     );
@@ -509,12 +511,13 @@ portalRoutes.get("/order", async (c) => {
       expiresAt: r.expires_at,
       lineTitle: r.line_title,
       assetId: r.asset_id,
+      assetKind: r.asset_kind,
       assetName: r.asset_name,
       assetVersion: r.asset_version,
       assetBytes: r.asset_bytes,
       usedSessions: assetSessions.length,
       maxSessions,
-      remainingSessions: Math.max(0, maxSessions - assetSessions.length),
+      remainingSessions: maxSessions === null ? null : Math.max(0, maxSessions - assetSessions.length),
       activeSession: activeSession
         ? {
             id: activeSession.id,

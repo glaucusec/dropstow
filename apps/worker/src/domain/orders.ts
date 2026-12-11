@@ -18,6 +18,19 @@ export interface TenantRow {
   sender_email: string;
   support_email: string;
   policy_json: string;
+  email_template_json?: string | null;
+}
+
+/**
+ * Resolves effective download session cap:
+ * - 0 in DB means unlimited (returns null)
+ * - positive integer means exact cap
+ * - null in DB falls back to tenant policy default
+ */
+export function resolveMaxSessions(override: number | null, policyDefault: number): number | null {
+  if (override === 0) return null;
+  if (override !== null && override > 0) return override;
+  return policyDefault;
 }
 
 export function parseTenantPolicy(policyJson: string): TenantPolicy {
@@ -102,16 +115,29 @@ export async function processPaidOrderEvent(
 
     // Look up product mapping for variant
     let mappedProductId: string | null = null;
+    let deliveryMode: "auto" | "manual" = "auto";
+    let productAccessLimit: number | null = null;
+    let expiryDaysOverride: number | null = null;
     let readyAssetIds: string[] = [];
 
     if (line.variantId) {
       const product = await db
-        .prepare("SELECT id FROM products WHERE tenant_id = ? AND external_variant_id = ? AND active = 1")
+        .prepare(
+          "SELECT id, delivery_mode, access_limit, expiry_days_override FROM products WHERE tenant_id = ? AND external_variant_id = ? AND active = 1"
+        )
         .bind(tenant.id, line.variantId)
-        .first<{ id: string }>();
+        .first<{
+          id: string;
+          delivery_mode: "auto" | "manual";
+          access_limit: number | null;
+          expiry_days_override: number | null;
+        }>();
 
       if (product) {
         mappedProductId = product.id;
+        deliveryMode = product.delivery_mode ?? "auto";
+        productAccessLimit = product.access_limit ?? null;
+        expiryDaysOverride = product.expiry_days_override ?? null;
         const pa = await db
           .prepare(
             `SELECT pa.asset_id FROM product_assets pa
@@ -157,8 +183,16 @@ export async function processPaidOrderEvent(
 
     if (mappedProductId && readyAssetIds.length > 0 && paymentState !== "review") {
       const entitlementId = crypto.randomUUID();
-      const entState = lineRevoked ? "revoked" : "active";
+      const entState = lineRevoked
+        ? "revoked"
+        : deliveryMode === "manual"
+          ? "pending_manual"
+          : "active";
       if (entState === "active") activeEntitlementCount++;
+
+      const lineExpiry = expiryDaysOverride
+        ? new Date(now.getTime() + expiryDaysOverride * 86400 * 1000).toISOString()
+        : expiresAt;
 
       statements.push(
         db
@@ -172,7 +206,7 @@ export async function processPaidOrderEvent(
             orderId,
             lineId,
             entState,
-            expiresAt,
+            lineExpiry,
             policySnapshot,
             lineRevoked ? "refunded_before_paid" : null,
             nowIso,
@@ -181,9 +215,17 @@ export async function processPaidOrderEvent(
       );
 
       for (const assetId of readyAssetIds) {
-        const override = policy.grantPerQuantity && line.quantity > 1
-          ? policy.maxDownloadSessionsPerAsset * line.quantity
-          : null;
+        let override: number | null = null;
+        if (productAccessLimit === 0) {
+          override = 0; // Unlimited
+        } else if (productAccessLimit !== null && productAccessLimit > 0) {
+          override =
+            policy.grantPerQuantity && line.quantity > 1
+              ? productAccessLimit * line.quantity
+              : productAccessLimit;
+        } else if (policy.grantPerQuantity && line.quantity > 1) {
+          override = policy.maxDownloadSessionsPerAsset * line.quantity;
+        }
         statements.push(
           db
             .prepare(

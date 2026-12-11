@@ -110,7 +110,34 @@ export const CreateProductMappingSchema = z.object({
   externalProductId: z.string().min(1).max(64).optional(),
   title: z.string().min(1).max(255),
   active: z.boolean().default(true),
-  assetIds: z.array(z.string().min(1)).default([]),
+  deliveryMode: z.enum(["auto", "manual"]).default("auto"),
+  // null = inherit tenant default, 0 = unlimited, >= 1 = specific cap
+  accessLimit: z.number().int().min(0).max(1000).nullable().default(null),
+  expiryDaysOverride: z.number().int().min(1).max(3650).nullable().default(null),
+  assetIds: z.array(z.string().min(1)).max(50).default([]),
+});
+
+export const CreateExternalAssetSchema = z.object({
+  displayName: z.string().min(1).max(255),
+  version: z.string().min(1).max(64).default("v1.0.0"),
+  externalUrl: z
+    .string()
+    .url()
+    .refine((u) => u.startsWith("https://"), { message: "External URL must use https://" }),
+});
+
+export const EmailTemplateSchema = z.object({
+  subject: z.string().min(1).max(200),
+  heading: z.string().min(1).max(200),
+  bodyText: z.string().min(1).max(4000),
+  buttonText: z.string().min(1).max(80).default("Open Download Portal"),
+});
+
+export type EmailTemplateConfig = z.infer<typeof EmailTemplateSchema>;
+
+export const ReplaceAssetSchema = z.object({
+  newAssetId: z.string().min(1),
+  applyToExistingOrders: z.boolean().default(true),
 });
 
 export const ExtendEntitlementSchema = z.object({

@@ -1,7 +1,7 @@
 import { ErrorCode, type ErrorCodeType } from "@revsoliq/contracts";
 import { createPresignedR2GetUrl } from "../integrations/r2.js";
 import type { Env } from "../types.js";
-import { parseTenantPolicy } from "./orders.js";
+import { parseTenantPolicy, resolveMaxSessions } from "./orders.js";
 
 export interface DownloadAuthorizationResult {
   ok: true;
@@ -9,7 +9,7 @@ export interface DownloadAuthorizationResult {
   signedUrl: string;
   expiresAt: string;
   attemptNumber: number;
-  remainingSessions: number;
+  remainingSessions: number | null;
 }
 
 export interface DownloadAuthorizationError {
@@ -41,7 +41,9 @@ export async function authorizeDownloadSession(
          e.expires_at AS entitlement_expires_at,
          e.policy_snapshot AS policy_snapshot,
          ea.max_sessions_override AS max_sessions_override,
+         a.kind AS asset_kind,
          a.object_key AS object_key,
+         a.external_url AS external_url,
          a.display_name AS display_name,
          a.state AS asset_state
        FROM entitlements e
@@ -57,7 +59,9 @@ export async function authorizeDownloadSession(
       entitlement_expires_at: string;
       policy_snapshot: string;
       max_sessions_override: number | null;
-      object_key: string;
+      asset_kind: string;
+      object_key: string | null;
+      external_url: string | null;
       display_name: string;
       asset_state: string;
     }>();
@@ -91,7 +95,21 @@ export async function authorizeDownloadSession(
   }
 
   const policy = parseTenantPolicy(grant.policy_snapshot);
-  const maxSessions = grant.max_sessions_override ?? policy.maxDownloadSessionsPerAsset;
+  const maxSessions = resolveMaxSessions(grant.max_sessions_override, policy.maxDownloadSessionsPerAsset);
+
+  async function resolveUrl(ttlSeconds: number): Promise<string> {
+    if (grant!.asset_kind === "external_url" && grant!.external_url) {
+      return grant!.external_url;
+    }
+    if (!grant!.object_key) {
+      throw new Error("Asset missing object_key");
+    }
+    return createPresignedR2GetUrl(env, {
+      objectKey: grant!.object_key,
+      downloadFilename: grant!.display_name,
+      ttlSeconds,
+    });
+  }
 
   // 1. Check idempotency key first
   const existingSession = await db
@@ -125,11 +143,7 @@ export async function authorizeDownloadSession(
       new Date(existingSession.expires_at).getTime() - now.getTime(),
       new Date(grant.entitlement_expires_at).getTime() - now.getTime()
     );
-    const signedUrl = await createPresignedR2GetUrl(env, {
-      objectKey: grant.object_key,
-      downloadFilename: grant.display_name,
-      ttlSeconds: Math.max(60, Math.floor(remainingMs / 1000)),
-    });
+    const signedUrl = await resolveUrl(Math.max(60, Math.floor(remainingMs / 1000)));
 
     return {
       ok: true,
@@ -137,7 +151,8 @@ export async function authorizeDownloadSession(
       signedUrl,
       expiresAt: existingSession.expires_at,
       attemptNumber: existingSession.attempt_number,
-      remainingSessions: Math.max(0, maxSessions - (usedCountRow?.cnt ?? 0)),
+      remainingSessions:
+        maxSessions === null ? null : Math.max(0, maxSessions - (usedCountRow?.cnt ?? 0)),
     };
   }
 
@@ -148,32 +163,55 @@ export async function authorizeDownloadSession(
     Math.min(now.getTime() + sessionWindowMs, new Date(grant.entitlement_expires_at).getTime())
   ).toISOString();
 
-  const insertResult = await db
-    .prepare(
-      `INSERT INTO download_sessions (id, tenant_id, entitlement_id, asset_id, attempt_number, request_key, state, created_at, expires_at)
-       SELECT
-         ?, ?, ?, ?,
-         (SELECT COUNT(*) + 1 FROM download_sessions WHERE tenant_id = ? AND entitlement_id = ? AND asset_id = ?),
-         ?, 'active', ?, ?
-       WHERE (SELECT COUNT(*) FROM download_sessions WHERE tenant_id = ? AND entitlement_id = ? AND asset_id = ?) < ?`
-    )
-    .bind(
-      sessionId,
-      params.tenantId,
-      grant.entitlement_id,
-      params.assetId,
-      params.tenantId,
-      grant.entitlement_id,
-      params.assetId,
-      params.idempotencyKey,
-      nowIso,
-      sessionExpiresAt,
-      params.tenantId,
-      grant.entitlement_id,
-      params.assetId,
-      maxSessions
-    )
-    .run();
+  const insertResult =
+    maxSessions === null
+      ? await db
+          .prepare(
+            `INSERT INTO download_sessions (id, tenant_id, entitlement_id, asset_id, attempt_number, request_key, state, created_at, expires_at)
+             SELECT
+               ?, ?, ?, ?,
+               (SELECT COUNT(*) + 1 FROM download_sessions WHERE tenant_id = ? AND entitlement_id = ? AND asset_id = ?),
+               ?, 'active', ?, ?`
+          )
+          .bind(
+            sessionId,
+            params.tenantId,
+            grant.entitlement_id,
+            params.assetId,
+            params.tenantId,
+            grant.entitlement_id,
+            params.assetId,
+            params.idempotencyKey,
+            nowIso,
+            sessionExpiresAt
+          )
+          .run()
+      : await db
+          .prepare(
+            `INSERT INTO download_sessions (id, tenant_id, entitlement_id, asset_id, attempt_number, request_key, state, created_at, expires_at)
+             SELECT
+               ?, ?, ?, ?,
+               (SELECT COUNT(*) + 1 FROM download_sessions WHERE tenant_id = ? AND entitlement_id = ? AND asset_id = ?),
+               ?, 'active', ?, ?
+             WHERE (SELECT COUNT(*) FROM download_sessions WHERE tenant_id = ? AND entitlement_id = ? AND asset_id = ?) < ?`
+          )
+          .bind(
+            sessionId,
+            params.tenantId,
+            grant.entitlement_id,
+            params.assetId,
+            params.tenantId,
+            grant.entitlement_id,
+            params.assetId,
+            params.idempotencyKey,
+            nowIso,
+            sessionExpiresAt,
+            params.tenantId,
+            grant.entitlement_id,
+            params.assetId,
+            maxSessions
+          )
+          .run();
 
   if ((insertResult.meta?.changes ?? 0) === 0) {
     return {
@@ -195,11 +233,7 @@ export async function authorizeDownloadSession(
     Math.max(60, Math.floor((new Date(sessionExpiresAt).getTime() - now.getTime()) / 1000))
   );
 
-  const signedUrl = await createPresignedR2GetUrl(env, {
-    objectKey: grant.object_key,
-    downloadFilename: grant.display_name,
-    ttlSeconds,
-  });
+  const signedUrl = await resolveUrl(ttlSeconds);
 
   await db
     .prepare(
@@ -222,7 +256,7 @@ export async function authorizeDownloadSession(
     signedUrl,
     expiresAt: sessionExpiresAt,
     attemptNumber,
-    remainingSessions: Math.max(0, maxSessions - attemptNumber),
+    remainingSessions: maxSessions === null ? null : Math.max(0, maxSessions - attemptNumber),
   };
 }
 
@@ -251,7 +285,9 @@ export async function renewDownloadSession(
          e.expires_at AS entitlement_expires_at,
          e.policy_snapshot AS policy_snapshot,
          ea.max_sessions_override AS max_sessions_override,
+         a.kind AS asset_kind,
          a.object_key AS object_key,
+         a.external_url AS external_url,
          a.display_name AS display_name,
          a.state AS asset_state
        FROM download_sessions ds
@@ -272,7 +308,9 @@ export async function renewDownloadSession(
       entitlement_expires_at: string;
       policy_snapshot: string;
       max_sessions_override: number | null;
-      object_key: string;
+      asset_kind: string;
+      object_key: string | null;
+      external_url: string | null;
       display_name: string;
       asset_state: string;
     }>();
@@ -291,7 +329,7 @@ export async function renewDownloadSession(
   }
 
   const policy = parseTenantPolicy(row.policy_snapshot);
-  const maxSessions = row.max_sessions_override ?? policy.maxDownloadSessionsPerAsset;
+  const maxSessions = resolveMaxSessions(row.max_sessions_override, policy.maxDownloadSessionsPerAsset);
 
   const ttlSeconds = Math.min(
     policy.signedUrlTtlSeconds,
@@ -305,11 +343,14 @@ export async function renewDownloadSession(
     )
   );
 
-  const signedUrl = await createPresignedR2GetUrl(env, {
-    objectKey: row.object_key,
-    downloadFilename: row.display_name,
-    ttlSeconds,
-  });
+  const signedUrl =
+    row.asset_kind === "external_url" && row.external_url
+      ? row.external_url
+      : await createPresignedR2GetUrl(env, {
+          objectKey: row.object_key ?? "",
+          downloadFilename: row.display_name,
+          ttlSeconds,
+        });
 
   const usedCountRow = await db
     .prepare(
@@ -343,6 +384,7 @@ export async function renewDownloadSession(
     signedUrl,
     expiresAt: row.session_expires_at,
     attemptNumber: row.attempt_number,
-    remainingSessions: Math.max(0, maxSessions - (usedCountRow?.cnt ?? row.attempt_number)),
+    remainingSessions:
+      maxSessions === null ? null : Math.max(0, maxSessions - (usedCountRow?.cnt ?? row.attempt_number)),
   };
 }

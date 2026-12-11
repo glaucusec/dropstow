@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { getCookie } from "hono/cookie";
 import {
   CompleteUploadSchema,
+  CreateExternalAssetSchema,
   CreateProductMappingSchema,
   ErrorCode,
   ExtendEntitlementSchema,
@@ -285,6 +286,103 @@ adminRoutes.post("/orders/:id/resend", async (c) => {
   return c.json({ ok: true, outboxId, generation: nextGen });
 });
 
+/**
+ * Releases `pending_manual` entitlements on an order, creates a portal token, and queues delivery email.
+ */
+adminRoutes.post("/orders/:id/release", async (c) => {
+  const tenantId = c.var.tenantId!;
+  const orderId = c.req.param("id");
+  const nowIso = new Date().toISOString();
+
+  const order = await c.env.DB.prepare(
+    "SELECT id, email, payment_state FROM orders WHERE tenant_id = ? AND id = ?"
+  )
+    .bind(tenantId, orderId)
+    .first<{ id: string; email: string | null; payment_state: string }>();
+
+  if (!order) {
+    return c.json(
+      { error: { code: ErrorCode.NOT_FOUND, message: "Order not found", correlationId: c.var.correlationId } },
+      404
+    );
+  }
+  if (order.payment_state === "cancelled" || order.payment_state === "refunded") {
+    return c.json(
+      { error: { code: ErrorCode.CONFLICT, message: "Cannot release refunded or cancelled order", correlationId: c.var.correlationId } },
+      409
+    );
+  }
+
+  const pending = await c.env.DB.prepare(
+    "SELECT id, expires_at FROM entitlements WHERE tenant_id = ? AND order_id = ? AND state = 'pending_manual'"
+  )
+    .bind(tenantId, orderId)
+    .all<{ id: string; expires_at: string }>();
+
+  if (pending.results.length === 0) {
+    return c.json(
+      { error: { code: ErrorCode.CONFLICT, message: "No pending manual entitlements to release", correlationId: c.var.correlationId } },
+      409
+    );
+  }
+
+  const latestExpiry = pending.results.reduce(
+    (max, r) => (r.expires_at > max ? r.expires_at : max),
+    pending.results[0]!.expires_at
+  );
+
+  const stmts: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      "UPDATE entitlements SET state = 'active', updated_at = ? WHERE tenant_id = ? AND order_id = ? AND state = 'pending_manual'"
+    ).bind(nowIso, tenantId, orderId),
+    c.env.DB.prepare(
+      `INSERT INTO audit_events (id, tenant_id, actor_type, actor_id, action, target_type, target_id, safe_metadata, created_at)
+       VALUES (?, ?, 'admin', ?, 'order.manual_released', 'order', ?, ?, ?)`
+    ).bind(
+      crypto.randomUUID(),
+      tenantId,
+      c.var.adminIdentity!,
+      orderId,
+      JSON.stringify({ releasedCount: pending.results.length }),
+      nowIso
+    ),
+  ];
+
+  let outboxId: string | null = null;
+  if (order.email) {
+    const maxGenRow = await c.env.DB.prepare(
+      "SELECT COALESCE(MAX(generation), 0) AS max_gen FROM email_outbox WHERE tenant_id = ? AND order_id = ?"
+    )
+      .bind(tenantId, orderId)
+      .first<{ max_gen: number }>();
+    const nextGen = (maxGenRow?.max_gen ?? 0) + 1;
+    const rawPortalToken = randomToken(32);
+    const tokenHash = await sha256Hex(rawPortalToken);
+    const encKey = c.env.TOKEN_ENCRYPTION_KEY ?? "dev-insecure-key-replace-in-prod";
+    const encryptedPayload = await encryptText(encKey, JSON.stringify({ portalToken: rawPortalToken }));
+    outboxId = crypto.randomUUID();
+
+    stmts.push(
+      c.env.DB.prepare(
+        `INSERT INTO portal_tokens (id, tenant_id, order_id, token_hash, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      ).bind(crypto.randomUUID(), tenantId, orderId, tokenHash, latestExpiry, nowIso),
+      c.env.DB.prepare(
+        `INSERT INTO email_outbox (id, tenant_id, order_id, kind, generation, state, attempts, encrypted_payload, next_attempt_at, created_at, updated_at)
+         VALUES (?, ?, ?, 'delivery', ?, 'pending', 0, ?, ?, ?, ?)`
+      ).bind(outboxId, tenantId, orderId, nextGen, encryptedPayload, nowIso, nowIso, nowIso)
+    );
+  }
+
+  await c.env.DB.batch(stmts);
+
+  if (outboxId) {
+    await c.env.EVENT_QUEUE.send({ type: "send_email", outboxId, tenantId }).catch(() => {});
+  }
+
+  return c.json({ ok: true, releasedCount: pending.results.length, outboxId });
+});
+
 adminRoutes.post("/entitlements/:id/extend", async (c) => {
   const tenantId = c.var.tenantId!;
   const entitlementId = c.req.param("id");
@@ -431,6 +529,35 @@ adminRoutes.post("/entitlements/:id/revoke", async (c) => {
   return c.json({ ok: true });
 });
 
+adminRoutes.post("/entitlements/:id/reactivate", async (c) => {
+  const tenantId = c.var.tenantId!;
+  const entitlementId = c.req.param("id");
+  const nowIso = new Date().toISOString();
+
+  const res = await c.env.DB.prepare(
+    `UPDATE entitlements SET state = 'active', revoked_reason = NULL, updated_at = ?
+     WHERE tenant_id = ? AND id = ? AND state = 'revoked'`
+  )
+    .bind(nowIso, tenantId, entitlementId)
+    .run();
+
+  if ((res.meta?.changes ?? 0) === 0) {
+    return c.json(
+      { error: { code: ErrorCode.NOT_FOUND, message: "Revoked entitlement not found", correlationId: c.var.correlationId } },
+      404
+    );
+  }
+
+  await c.env.DB.prepare(
+    `INSERT INTO audit_events (id, tenant_id, actor_type, actor_id, action, target_type, target_id, safe_metadata, created_at)
+     VALUES (?, ?, 'admin', ?, 'entitlement.reactivated', 'entitlement', ?, '{}', ?)`
+  )
+    .bind(crypto.randomUUID(), tenantId, c.var.adminIdentity!, entitlementId, nowIso)
+    .run();
+
+  return c.json({ ok: true });
+});
+
 adminRoutes.get("/products", async (c) => {
   const tenantId = c.var.tenantId!;
   const productsRows = await c.env.DB.prepare(
@@ -470,12 +597,15 @@ adminRoutes.post("/products", async (c) => {
   const productId = crypto.randomUUID();
 
   await c.env.DB.prepare(
-    `INSERT INTO products (id, tenant_id, external_variant_id, external_product_id, title, active, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO products (id, tenant_id, external_variant_id, external_product_id, title, active, delivery_mode, access_limit, expiry_days_override, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(tenant_id, external_variant_id) DO UPDATE SET
        title = excluded.title,
        external_product_id = COALESCE(excluded.external_product_id, products.external_product_id),
        active = excluded.active,
+       delivery_mode = excluded.delivery_mode,
+       access_limit = excluded.access_limit,
+       expiry_days_override = excluded.expiry_days_override,
        updated_at = excluded.updated_at`
   )
     .bind(
@@ -485,6 +615,9 @@ adminRoutes.post("/products", async (c) => {
       parsed.data.externalProductId ?? null,
       parsed.data.title,
       parsed.data.active ? 1 : 0,
+      parsed.data.deliveryMode,
+      parsed.data.accessLimit,
+      parsed.data.expiryDaysOverride,
       nowIso,
       nowIso
     )
@@ -525,6 +658,29 @@ adminRoutes.get("/assets", async (c) => {
     .bind(tenantId)
     .all();
   return c.json({ assets: rows.results });
+});
+
+adminRoutes.post("/assets/external", async (c) => {
+  const tenantId = c.var.tenantId!;
+  const body = await c.req.json().catch(() => null);
+  const parsed = CreateExternalAssetSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: { code: ErrorCode.BAD_REQUEST, message: "Invalid external asset payload (must use https://)", correlationId: c.var.correlationId } },
+      400
+    );
+  }
+
+  const assetId = crypto.randomUUID();
+  const nowIso = new Date().toISOString();
+  await c.env.DB.prepare(
+    `INSERT INTO assets (id, tenant_id, kind, display_name, version, object_key, external_url, bytes, content_type, state, created_at)
+     VALUES (?, ?, 'external_url', ?, ?, NULL, ?, 0, 'text/uri-list', 'ready', ?)`
+  )
+    .bind(assetId, tenantId, parsed.data.displayName, parsed.data.version, parsed.data.externalUrl, nowIso)
+    .run();
+
+  return c.json({ ok: true, assetId }, 201);
 });
 
 adminRoutes.post("/uploads/init", async (c) => {
