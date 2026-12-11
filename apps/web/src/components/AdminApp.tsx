@@ -760,7 +760,7 @@ export function AdminApp() {
             </Button>
           ))}
         </nav>
-        <div className="flex flex-col gap-1">
+        <div className="console-footer">
           <Button variant="ghost" className="console-home justify-start" onClick={handleLogout}>
             <LogOut size={16} aria-hidden="true" /> Sign out
           </Button>

@@ -111,7 +111,7 @@
     white-space: nowrap;
   }
 
-  .console-home { margin-top: auto; }
+  .console-footer { margin-top: auto; display: grid; gap: 2px; }
   .console-nav a:hover, .console-home:hover { background: var(--color-accent); color: var(--color-foreground); }
   .console-nav a[aria-current] {
     background: var(--color-card);
