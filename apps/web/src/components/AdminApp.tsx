@@ -1,7 +1,16 @@
+import { Typography } from "@/components/ui/typography";
 import * as React from "react";
-import { formatBytes } from "@revsoliq/contracts";
+import {
+  CreateExternalAssetSchema, CreateProductMappingSchema, EmailTemplateSchema,
+  InitUploadSchema, ReplaceAssetSchema, TenantPolicySchema, formatBytes,
+} from "@revsoliq/contracts";
 import {
   AlertTriangle,
+  ArrowLeft,
+  ClipboardList,
+  LayoutDashboard,
+  Settings,
+  ShoppingBag,
   CheckCircle2,
   HardDrive,
   Link2,
@@ -12,10 +21,18 @@ import {
   ShieldAlert,
   Upload,
 } from "lucide-react";
-import { Alert } from "@/components/ui/alert";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { DashboardOverview, type DashboardMetrics } from "@/components/DashboardOverview";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { Progress } from "@/components/ui/progress";
+import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Field, Form, invalidField, validatePayload } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import {
   Table,
@@ -26,7 +43,21 @@ import {
   TableRow,
 } from "@/components/ui/table";
 
-type TabKey = "overview" | "orders" | "products" | "assets" | "settings" | "onboarding";
+const sections = {
+  overview: { title: "Overview", icon: LayoutDashboard },
+  orders: { title: "Orders", icon: ShoppingBag },
+  products: { title: "Products", icon: Package },
+  assets: { title: "Assets", icon: HardDrive },
+  settings: { title: "Settings", icon: Settings },
+  onboarding: { title: "Setup guide", icon: ClipboardList },
+};
+
+type TabKey = keyof typeof sections;
+
+function sectionFromHash(): TabKey {
+  const hash = window.location.hash.slice(1);
+  return Object.hasOwn(sections, hash) ? hash as TabKey : "overview";
+}
 
 interface AdminMe {
   identity: string;
@@ -44,11 +75,8 @@ interface AdminMe {
   };
 }
 
-interface OverviewData {
-  totalOrders: number;
-  pendingInbox: number;
-  outboxByState: Record<string, number>;
-  storageUsedBytes: number;
+interface OverviewData extends DashboardMetrics {
+  reviewCount?: number;
   reviewOrders: Array<{
     id: string;
     display_number: string;
@@ -137,8 +165,8 @@ interface InboxRow {
 }
 
 interface PolicyState {
-  entitlementExpiryDays: number;
-  maxDownloadSessionsPerAsset: number;
+  entitlementExpiryDays: number | string;
+  maxDownloadSessionsPerAsset: number | string;
   allowZeroPriceOrders: boolean;
   grantPerQuantity: boolean;
 }
@@ -152,12 +180,27 @@ interface EmailTemplateState {
 
 export function AdminApp() {
   const [tab, setTab] = React.useState<TabKey>("overview");
+  const [loading, setLoading] = React.useState(true);
+  React.useEffect(() => {
+    const updateSection = () => {
+      const section = sectionFromHash();
+      setTab(section);
+      if (!["#review-orders", "#webhook-activity"].includes(window.location.hash)) setNotice(null);
+    };
+    updateSection();
+    window.addEventListener("hashchange", updateSection);
+    return () => window.removeEventListener("hashchange", updateSection);
+  }, []);
   const [me, setMe] = React.useState<AdminMe | null>(null);
   const [overview, setOverview] = React.useState<OverviewData | null>(null);
+  const [ordersLoading, setOrdersLoading] = React.useState(true);
+  const [orderRefresh, setOrderRefresh] = React.useState(0);
   const [orders, setOrders] = React.useState<OrderRow[]>([]);
+  const [entitlementAction, setEntitlementAction] = React.useState<{ id: string; action: "extend" | "reset" | "revoke" } | null>(null);
   const [selectedOrder, setSelectedOrder] = React.useState<OrderDetail | null>(null);
   const [products, setProducts] = React.useState<ProductRow[]>([]);
   const [productMappings, setProductMappings] = React.useState<ProductMappingRow[]>([]);
+  const [retryingId, setRetryingId] = React.useState<string | null>(null);
   const [inboxRows, setInboxRows] = React.useState<InboxRow[]>([]);
   const [assets, setAssets] = React.useState<AssetRow[]>([]);
   const [searchQ, setSearchQ] = React.useState("");
@@ -214,9 +257,8 @@ export function AdminApp() {
       }
       setMe(await meRes.json());
 
-      const [ovRes, ordRes, prodRes, assetRes, tplRes, polRes, inbRes] = await Promise.all([
+      const [ovRes, prodRes, assetRes, tplRes, polRes, inbRes] = await Promise.all([
         fetch("/api/admin/overview"),
-        fetch(`/api/admin/orders?q=${encodeURIComponent(searchQ)}`),
         fetch("/api/admin/products"),
         fetch("/api/admin/assets"),
         fetch("/api/admin/settings/email-template"),
@@ -225,7 +267,6 @@ export function AdminApp() {
       ]);
 
       if (ovRes.ok) setOverview(await ovRes.json());
-      if (ordRes.ok) setOrders(((await ordRes.json()) as { orders: OrderRow[] }).orders);
       if (prodRes.ok) {
         const pData = (await prodRes.json()) as {
           products: ProductRow[];
@@ -243,18 +284,47 @@ export function AdminApp() {
         const polData = (await polRes.json()) as { policy: PolicyState };
         setPolicy(polData.policy);
       }
+      if ([ovRes, prodRes, assetRes, tplRes, polRes, inbRes].some((res) => !res.ok)) {
+        setError("Some console data could not be loaded. Refresh to try again.");
+      }
       if (inbRes.ok) {
         const inbData = (await inbRes.json()) as { inbox: InboxRow[] };
         setInboxRows(inbData.inbox ?? []);
       }
     } catch {
       setError("Failed to load admin data.");
+    } finally {
+      setLoading(false);
     }
-  }, [searchQ]);
+  }, []);
 
   React.useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  React.useEffect(() => {
+    if (!me || tab !== "orders") return;
+    const controller = new AbortController();
+    setOrdersLoading(true);
+    const timeout = window.setTimeout(async () => {
+      try {
+        const response = await fetch(`/api/admin/orders?q=${encodeURIComponent(searchQ.trim())}`, {
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error("Order search failed");
+        const { orders } = await response.json() as { orders: OrderRow[] };
+        if (!controller.signal.aborted) setOrders(orders);
+      } catch {
+        if (!controller.signal.aborted) setError("Orders could not be refreshed. Try again.");
+      } finally {
+        if (!controller.signal.aborted) setOrdersLoading(false);
+      }
+    }, 250);
+    return () => {
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [me, searchQ, tab, orderRefresh]);
 
   async function openOrderDetail(orderId: string) {
     const res = await fetch(`/api/admin/orders/${encodeURIComponent(orderId)}`);
@@ -310,12 +380,13 @@ export function AdminApp() {
     }
   }
 
-  async function handleEntitlementAction(
-    entitlementId: string,
-    action: "extend" | "reset" | "revoke"
-  ) {
-    const reason = window.prompt(`Enter operator reason for ${action}:`);
-    if (!reason || reason.trim().length < 3) return;
+  async function handleEntitlementAction(form: HTMLFormElement) {
+    if (!entitlementAction) return;
+    const { id: entitlementId, action } = entitlementAction;
+    const reason = String(new FormData(form).get("reason") ?? "").trim();
+    if (reason.length < 3) invalidField("reason", "Enter at least three characters.");
+    setError(null);
+    setNotice(null);
 
     const payload =
       action === "extend"
@@ -337,23 +408,23 @@ export function AdminApp() {
       }
     );
     if (res.ok && selectedOrder) {
+      setEntitlementAction(null);
       setNotice(`Entitlement ${action} completed.`);
       await openOrderDetail(selectedOrder.order.id);
     } else {
       const data = await res.json().catch(() => null);
-      setError(data?.error?.message ?? `Action ${action} failed.`);
+      invalidField("", data?.error?.message ?? `Action ${action} failed.`);
     }
   }
 
-  async function handleSaveProduct(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleSaveProduct() {
     setError(null);
     setNotice(null);
     const accessLimit =
       limitMode === "unlimited"
         ? 0
         : limitMode === "custom"
-          ? Math.max(1, parseInt(customLimit, 10) || 1)
+          ? Number(customLimit)
           : null;
 
     const res = await fetch("/api/admin/products", {
@@ -362,14 +433,14 @@ export function AdminApp() {
         "Content-Type": "application/json",
         "X-Requested-With": "fetch",
       },
-      body: JSON.stringify({
+      body: JSON.stringify(validatePayload(CreateProductMappingSchema.safeParse({
         externalVariantId: variantId.trim(),
         title: productTitle.trim(),
         active: true,
         deliveryMode,
         accessLimit,
         assetIds: selectedAssetIds,
-      }),
+      }))),
     });
     if (res.ok) {
       setVariantId("");
@@ -379,12 +450,11 @@ export function AdminApp() {
       await loadAll();
     } else {
       const data = await res.json().catch(() => null);
-      setError(data?.error?.message ?? "Could not save product mapping.");
+      invalidField("", data?.error?.message ?? "Could not save product mapping.");
     }
   }
 
-  async function handleAddExternalAsset(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleAddExternalAsset() {
     setError(null);
     setNotice(null);
     const res = await fetch("/api/admin/assets/external", {
@@ -393,10 +463,10 @@ export function AdminApp() {
         "Content-Type": "application/json",
         "X-Requested-With": "fetch",
       },
-      body: JSON.stringify({
+      body: JSON.stringify(validatePayload(CreateExternalAssetSchema.safeParse({
         displayName: extName.trim(),
         externalUrl: extUrl.trim(),
-      }),
+      }))),
     });
     if (res.ok) {
       setExtName("");
@@ -405,12 +475,11 @@ export function AdminApp() {
       await loadAll();
     } else {
       const data = await res.json().catch(() => null);
-      setError(data?.error?.message ?? "Could not add external link.");
+      invalidField("", data?.error?.message ?? "Could not add external link.");
     }
   }
 
-  async function handleSaveEmailTemplate(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleSaveEmailTemplate() {
     setError(null);
     setNotice(null);
     const res = await fetch("/api/admin/settings/email-template", {
@@ -419,18 +488,22 @@ export function AdminApp() {
         "Content-Type": "application/json",
         "X-Requested-With": "fetch",
       },
-      body: JSON.stringify(emailTpl),
+      body: JSON.stringify(validatePayload(EmailTemplateSchema.safeParse({
+        subject: emailTpl.subject.trim(),
+        heading: emailTpl.heading.trim(),
+        bodyText: emailTpl.bodyText.trim(),
+        buttonText: emailTpl.buttonText.trim(),
+      }))),
     });
     if (res.ok) {
       setNotice("Email template saved.");
     } else {
       const data = await res.json().catch(() => null);
-      setError(data?.error?.message ?? "Could not save email template.");
+      invalidField("", data?.error?.message ?? "Could not save email template.");
     }
   }
 
-  async function handleSavePolicy(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleSavePolicy() {
     setError(null);
     setNotice(null);
     const res = await fetch("/api/admin/settings/policy", {
@@ -439,19 +512,22 @@ export function AdminApp() {
         "Content-Type": "application/json",
         "X-Requested-With": "fetch",
       },
-      body: JSON.stringify(policy),
+      body: JSON.stringify(validatePayload(TenantPolicySchema.safeParse({
+        ...policy,
+        entitlementExpiryDays: Number(policy.entitlementExpiryDays),
+        maxDownloadSessionsPerAsset: Number(policy.maxDownloadSessionsPerAsset),
+      }))),
     });
     if (res.ok) {
       setNotice("Store access policy saved.");
     } else {
       const data = await res.json().catch(() => null);
-      setError(data?.error?.message ?? "Could not save store policy.");
+      invalidField("", data?.error?.message ?? "Could not save store policy.");
     }
   }
 
-  async function handleReplaceAsset(e: React.FormEvent) {
-    e.preventDefault();
-    if (!replaceSourceId || !replaceTargetId) return;
+  async function handleReplaceAsset() {
+    if (!replaceSourceId) return;
     setError(null);
     setNotice(null);
     const res = await fetch(`/api/admin/assets/${encodeURIComponent(replaceSourceId)}/replace`, {
@@ -460,10 +536,10 @@ export function AdminApp() {
         "Content-Type": "application/json",
         "X-Requested-With": "fetch",
       },
-      body: JSON.stringify({
+      body: JSON.stringify(validatePayload(ReplaceAssetSchema.safeParse({
         newAssetId: replaceTargetId,
         applyToExistingOrders,
-      }),
+      }))),
     });
     if (res.ok) {
       setReplaceSourceId(null);
@@ -472,23 +548,30 @@ export function AdminApp() {
       await loadAll();
     } else {
       const data = await res.json().catch(() => null);
-      setError(data?.error?.message ?? "Asset replacement failed.");
+      invalidField("", data?.error?.message ?? "Asset replacement failed.");
     }
   }
 
   async function handleRetryInbox(inboxId: string) {
     setError(null);
     setNotice(null);
-    const res = await fetch(`/api/admin/inbox/${encodeURIComponent(inboxId)}/retry`, {
-      method: "POST",
-      headers: { "X-Requested-With": "fetch" },
-    });
-    if (res.ok) {
+    setRetryingId(inboxId);
+    try {
+      const res = await fetch(`/api/admin/inbox/${encodeURIComponent(inboxId)}/retry`, {
+        method: "POST",
+        headers: { "X-Requested-With": "fetch" },
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        setError(data?.error?.message ?? "Retry failed.");
+        return;
+      }
       setNotice("Webhook event re-queued for processing.");
       await loadAll();
-    } else {
-      const data = await res.json().catch(() => null);
-      setError(data?.error?.message ?? "Retry failed.");
+    } catch {
+      setError("The webhook could not be re-queued. Try again.");
+    } finally {
+      setRetryingId(null);
     }
   }
 
@@ -508,37 +591,36 @@ export function AdminApp() {
     setSelectedAssetIds(linked);
   }
 
-  async function handleMultipartUpload(e: React.FormEvent) {
-    e.preventDefault();
-    if (!uploadFile) return;
+  async function handleMultipartUpload(form: HTMLFormElement) {
+    if (!uploadFile || uploadFile.size === 0) invalidField("file", "Choose a file that is not empty.");
+    if (uploadFile.name.length > 255) invalidField("file", "Use a filename with at most 255 characters.");
     setError(null);
     setNotice(null);
-    setUploadProgress(0);
-
     const partSize = 64 * 1024 * 1024; // 64 MiB chunks
+    if (Math.ceil(uploadFile.size / partSize) > 10000) invalidField("file", "This file is too large to upload.");
+    const upload = validatePayload(InitUploadSchema.safeParse({
+      displayName: uploadFile.name,
+      version: uploadVersion.trim(),
+      expectedSize: uploadFile.size,
+      contentType: uploadFile.type || "application/octet-stream",
+      partSize,
+    }));
     const initRes = await fetch("/api/admin/uploads/init", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "X-Requested-With": "fetch",
       },
-      body: JSON.stringify({
-        displayName: uploadFile.name,
-        version: uploadVersion.trim(),
-        expectedSize: uploadFile.size,
-        contentType: uploadFile.type || "application/octet-stream",
-        partSize,
-      }),
+      body: JSON.stringify(upload),
     });
 
     if (!initRes.ok) {
       const data = await initRes.json().catch(() => null);
-      setError(data?.error?.message ?? "Upload initialization failed.");
-      setUploadProgress(null);
-      return;
+      invalidField("", data?.error?.message ?? "Upload initialization failed.");
     }
 
     const { uploadId } = (await initRes.json()) as { uploadId: string };
+    setUploadProgress(0);
     const totalParts = Math.max(1, Math.ceil(uploadFile.size / partSize));
     const completedParts: Array<{ partNumber: number; etag: string }> = [];
 
@@ -584,6 +666,7 @@ export function AdminApp() {
       if (!completeRes.ok) throw new Error("Upload completion check failed");
 
       setNotice(`Uploaded ${uploadFile.name} (${formatBytes(uploadFile.size)}) to private R2.`);
+      form.reset();
       setUploadFile(null);
       setUploadProgress(null);
       await loadAll();
@@ -592,83 +675,74 @@ export function AdminApp() {
         method: "POST",
         headers: { "X-Requested-With": "fetch" },
       }).catch(() => {});
-      setError(err instanceof Error ? err.message : "Upload failed");
       setUploadProgress(null);
+      invalidField("", err instanceof Error ? err.message : "Upload failed.");
     }
   }
 
   return (
-    <div className="mx-auto max-w-6xl px-4 py-8 space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b pb-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-2xl font-bold tracking-tight">RevSoliq Operator Console</h1>
-            {me && (
-              <Badge variant={me.deliveryEnabled ? "success" : "warning"}>
-                {me.deliveryEnabled ? "Live Delivery" : "Shadow Mode"}
-              </Badge>
-            )}
-          </div>
-          {me && (
-            <p className="text-xs text-muted-foreground mt-1">
-              Tenant: <strong>{me.tenant.name}</strong> ({me.tenant.shop_domain}) · Signed in as{" "}
-              {me.identity} ({me.role})
-            </p>
-          )}
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {(["overview", "orders", "products", "assets", "settings", "onboarding"] as TabKey[]).map((t) => (
-            <Button
-              key={t}
-              variant={tab === t ? "default" : "outline"}
-              size="sm"
-              onClick={() => setTab(t)}
-              className="capitalize"
-            >
-              {t}
+    <div className="console">
+      <a className="skip-link" href="#console-content" onClick={(event) => {
+        event.preventDefault();
+        document.getElementById("console-content")?.focus();
+      }}>Skip to content</a>
+      <aside className="console-sidebar">
+        <a href="/" className="console-brand">
+          <Package size={20} aria-hidden="true" />
+          <span>RevSoliq <small>Operator console</small></span>
+        </a>
+        <nav aria-label="Operator console" className="console-nav">
+          {(Object.entries(sections) as [TabKey, typeof sections[TabKey]][]).map(([key, section]) => (
+            <Button key={key} asChild variant="ghost" className="justify-start">
+              <a href={`#${key}`} aria-current={tab === key ? "page" : undefined}>
+                <section.icon size={18} aria-hidden="true" />
+                {section.title}
+              </a>
             </Button>
           ))}
-        </div>
-      </div>
-
-      {error && <Alert variant="destructive">{error}</Alert>}
-      {notice && <Alert>{notice}</Alert>}
-
-      {tab === "overview" && overview && (
-        <div className="space-y-6">
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <Card>
-              <CardHeader className="pb-2">
-                <CardDescription>Total Orders</CardDescription>
-                <CardTitle className="text-2xl">{overview.totalOrders}</CardTitle>
-              </CardHeader>
-            </Card>
-            <Card>
-              <CardHeader className="pb-2">
-                <CardDescription>Pending / Failed Inbox</CardDescription>
-                <CardTitle className="text-2xl">{overview.pendingInbox}</CardTitle>
-              </CardHeader>
-            </Card>
-            <Card>
-              <CardHeader className="pb-2">
-                <CardDescription>Emails Sent / Suppressed</CardDescription>
-                <CardTitle className="text-2xl">
-                  {(overview.outboxByState.sent ?? 0) + (overview.outboxByState.delivered ?? 0)} /{" "}
-                  {overview.outboxByState.suppressed ?? 0}
-                </CardTitle>
-              </CardHeader>
-            </Card>
-            <Card>
-              <CardHeader className="pb-2">
-                <CardDescription>Private R2 Storage</CardDescription>
-                <CardTitle className="text-2xl">
-                  {formatBytes(overview.storageUsedBytes)}
-                </CardTitle>
-              </CardHeader>
-            </Card>
+        </nav>
+        <Button asChild variant="ghost" className="console-home justify-start"><a href="/"><ArrowLeft size={16} aria-hidden="true" /> RevSoliq home</a></Button>
+      </aside>
+      <main id="console-content" className="console-main" tabIndex={-1}>
+        <header className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <Typography as="h1" variant="page">{sections[tab].title}</Typography>
+            {me && <p className="mt-1 break-words text-sm text-muted-foreground">{me.tenant.name} · {me.tenant.shop_domain}</p>}
           </div>
-
-          <Card>
+          {me && (
+            <Badge variant={me.deliveryEnabled ? "success" : "warning"}>
+              {me.deliveryEnabled ? "Live delivery" : "Shadow mode"}
+            </Badge>
+          )}
+        </header>
+        {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
+        {notice && <Alert role="status"><AlertDescription>{notice}</AlertDescription></Alert>}
+        {loading && <Card><CardContent className="pt-5" role="status">Loading console…</CardContent></Card>}
+        {!loading && !me && <Button variant="outline" onClick={loadAll}>Retry connection</Button>}
+        <Dialog open={Boolean(entitlementAction)} onOpenChange={(open) => { if (!open) setEntitlementAction(null); }}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle className="capitalize">{entitlementAction?.action} download access</DialogTitle>
+              <DialogDescription>The reason is recorded in the operator audit log.</DialogDescription>
+            </DialogHeader>
+            <Form onSave={handleEntitlementAction} className="space-y-4">
+              <Field name="reason" label="Reason"><Textarea required minLength={3} maxLength={500} /></Field>
+              <Button type="submit" variant={entitlementAction?.action === "revoke" ? "destructive" : "default"}>Confirm</Button>
+            </Form>
+          </DialogContent>
+        </Dialog>
+        {me && <div className="space-y-6" key={tab}>
+      {tab === "overview" && overview && (
+        <DashboardOverview
+          metrics={overview}
+          totalAssets={assets.length}
+          totalProducts={products.length}
+          reviewCount={overview.reviewCount ?? overview.reviewOrders.length}
+          events={inboxRows}
+          retryEvent={handleRetryInbox}
+          retryingId={retryingId}
+        >
+          <Card id="review-orders" className="scroll-mt-4">
             <CardHeader>
               <CardTitle className="text-base flex items-center gap-2">
                 <AlertTriangle className="h-4 w-4 text-amber-600" />
@@ -708,8 +782,8 @@ export function AdminApp() {
                             size="sm"
                             variant="outline"
                             onClick={() => {
-                              setTab("orders");
-                              openOrderDetail(o.id);
+                              window.location.hash = "orders";
+                              void openOrderDetail(o.id);
                             }}
                           >
                             Inspect
@@ -723,88 +797,33 @@ export function AdminApp() {
             </CardContent>
           </Card>
 
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">Webhook Inbox &amp; DLQ</CardTitle>
-              <CardDescription>
-                Inspect incoming Shopify webhooks and replay failed or dead-lettered events.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              {inboxRows.length === 0 ? (
-                <p className="text-sm text-muted-foreground">No webhook events recorded yet.</p>
-              ) : (
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Topic</TableHead>
-                      <TableHead>Event Key</TableHead>
-                      <TableHead>State</TableHead>
-                      <TableHead>Attempts</TableHead>
-                      <TableHead></TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {inboxRows.slice(0, 15).map((row) => (
-                      <TableRow key={row.id}>
-                        <TableCell className="font-mono text-xs">{row.topic}</TableCell>
-                        <TableCell className="font-mono text-xs">{row.event_key}</TableCell>
-                        <TableCell>
-                          <Badge
-                            variant={
-                              row.state === "processed"
-                                ? "success"
-                                : row.state === "failed" || row.state === "dlq"
-                                  ? "destructive"
-                                  : "warning"
-                            }
-                          >
-                            {row.state}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="text-xs">{row.attempts}</TableCell>
-                        <TableCell>
-                          {(row.state === "failed" || row.state === "dlq") && (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => handleRetryInbox(row.id)}
-                            >
-                              Retry
-                            </Button>
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              )}
-            </CardContent>
-          </Card>
-        </div>
+        </DashboardOverview>
       )}
 
       {tab === "orders" && (
-        <div className="grid gap-6 lg:grid-cols-3">
-          <Card className="lg:col-span-2">
+        <div className="grid items-start gap-5 xl:grid-cols-3">
+          <Card className="xl:col-span-2">
             <CardHeader>
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <CardTitle className="text-base">Orders</CardTitle>
+                <CardTitle className="text-base">Order history</CardTitle>
                 <div className="flex gap-2">
                   <Input
                     placeholder="Search order # or email..."
                     value={searchQ}
                     onChange={(e) => setSearchQ(e.target.value)}
-                    className="w-56"
+                    type="search"
+                    aria-label="Search orders by number or email"
+                    className="w-full sm:w-56"
                   />
-                  <Button variant="outline" size="sm" onClick={loadAll}>
+                  <Button variant="outline" size="sm" aria-label="Refresh orders" onClick={() => { setError(null); setOrderRefresh((count) => count + 1); }}>
                     <RefreshCw className="h-3.5 w-3.5" />
                   </Button>
                 </div>
               </div>
             </CardHeader>
             <CardContent>
-              <Table>
+              {ordersLoading && <p className="mb-2 text-sm text-muted-foreground" role="status">Loading orders…</p>}
+              <Table aria-label="Order history">
                 <TableHeader>
                   <TableRow>
                     <TableHead>Order</TableHead>
@@ -814,6 +833,11 @@ export function AdminApp() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
+                  {!ordersLoading && !orders.length && (
+                    <TableRow><TableCell colSpan={5} className="text-muted-foreground">
+                      {searchQ.trim() ? "No orders match your search." : "No orders yet."}
+                    </TableCell></TableRow>
+                  )}
                   {orders.map((o) => (
                     <TableRow key={o.id}>
                       <TableCell className="font-medium">
@@ -852,7 +876,7 @@ export function AdminApp() {
 
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">Order Detail</CardTitle>
+              <CardTitle className="text-base">Order details</CardTitle>
               <CardDescription>
                 {selectedOrder
                   ? `Shopify ID: ${selectedOrder.order.shopify_order_id}`
@@ -902,14 +926,14 @@ export function AdminApp() {
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() => handleEntitlementAction(ent.id, "extend")}
+                          onClick={() => setEntitlementAction({ id: ent.id, action: "extend" })}
                         >
                           +7d Extend
                         </Button>
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() => handleEntitlementAction(ent.id, "reset")}
+                          onClick={() => setEntitlementAction({ id: ent.id, action: "reset" })}
                         >
                           Reset Quota
                         </Button>
@@ -925,7 +949,7 @@ export function AdminApp() {
                           <Button
                             size="sm"
                             variant="destructive"
-                            onClick={() => handleEntitlementAction(ent.id, "revoke")}
+                            onClick={() => setEntitlementAction({ id: ent.id, action: "revoke" })}
                           >
                             Revoke
                           </Button>
@@ -955,88 +979,87 @@ export function AdminApp() {
       )}
 
       {tab === "products" && (
-        <div className="grid gap-6 lg:grid-cols-3">
+        <div className="grid items-start gap-5 xl:grid-cols-3">
           <Card>
             <CardHeader>
               <CardTitle className="text-base flex items-center gap-2">
-                <Package className="h-4 w-4" /> Map Shopify Variant
+                <Package className="h-4 w-4" /> Map a Shopify variant
               </CardTitle>
               <CardDescription>
-                Preserve variant IDs as exact strings from Shopify Admin.
+                Enter the variant ID from Shopify admin.
               </CardDescription>
             </CardHeader>
             <CardContent>
-              <form onSubmit={handleSaveProduct} className="space-y-3">
-                <div>
-                  <label className="text-xs font-medium block mb-1">Shopify Variant ID</label>
+              <Form onSave={handleSaveProduct} className="space-y-3">
+                <Field name="externalVariantId" label="Shopify variant ID">
                   <Input
                     placeholder="e.g. 44819203847123"
                     value={variantId}
                     onChange={(e) => setVariantId(e.target.value)}
+                    maxLength={64}
                     required
                   />
-                </div>
-                <div>
-                  <label className="text-xs font-medium block mb-1">Product / Pack Title</label>
+                </Field>
+                <Field name="title" label="Product title">
                   <Input
                     placeholder="Demo Master Pack (18 GB)"
                     value={productTitle}
                     onChange={(e) => setProductTitle(e.target.value)}
+                    maxLength={255}
                     required
                   />
-                </div>
-                <div>
-                  <label className="text-xs font-medium block mb-1">Fulfillment Delivery</label>
-                  <select
-                    className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm"
+                </Field>
+                <Field name="deliveryMode" label="Fulfillment" hint={deliveryMode === "auto" ? "Send access when the order is paid." : "Release access from Orders when the files are ready."}>
+                  <NativeSelect
                     value={deliveryMode}
                     onChange={(e) => setDeliveryMode(e.target.value as "auto" | "manual")}
                   >
-                    <option value="auto">Send automatically (instant + checkout button)</option>
-                    <option value="manual">Send manually (hold until released)</option>
-                  </select>
-                </div>
+                    <NativeSelectOption value="auto">Automatic</NativeSelectOption>
+                    <NativeSelectOption value="manual">Manual</NativeSelectOption>
+                  </NativeSelect>
+                </Field>
                 <div>
-                  <label className="text-xs font-medium block mb-1">Access Limit</label>
-                  <select
-                    className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm"
+                  <Field name="limitMode" label="Download limit">
+                  <NativeSelect
                     value={limitMode}
                     onChange={(e) =>
                       setLimitMode(e.target.value as "default" | "unlimited" | "custom")
                     }
                   >
-                    <option value="unlimited">Unlimited downloads (Shopify default)</option>
-                    <option value="default">Use store default policy</option>
-                    <option value="custom">Custom session limit</option>
-                  </select>
+                    <NativeSelectOption value="unlimited">Unlimited downloads</NativeSelectOption>
+                    <NativeSelectOption value="default">Use store default policy</NativeSelectOption>
+                    <NativeSelectOption value="custom">Custom session limit</NativeSelectOption>
+                  </NativeSelect>
+                  </Field>
                   {limitMode === "custom" && (
+                    <Field name="accessLimit" label="Maximum download sessions">
                     <Input
                       type="number"
                       min={1}
                       max={1000}
-                      className="mt-2"
+                      required
                       value={customLimit}
                       onChange={(e) => setCustomLimit(e.target.value)}
                     />
+                    </Field>
                   )}
                 </div>
                 <div>
-                  <label className="text-xs font-medium block mb-1">
-                    Attach Ready Assets (up to 50)
-                  </label>
-                  <div className="max-h-36 overflow-y-auto rounded-md border p-2 space-y-1.5 text-xs">
+                  <p id="attached-assets" className="mb-1 text-sm font-medium">Attached assets ({selectedAssetIds.length}/50)</p>
+                  <div role="group" aria-labelledby="attached-assets" className="max-h-36 overflow-y-auto rounded-md border p-2 space-y-1.5 text-xs">
                     {assets
                       .filter((a) => a.state === "ready")
                       .map((a) => {
                         const checked = selectedAssetIds.includes(a.id);
                         return (
-                          <label key={a.id} className="flex items-center gap-2 cursor-pointer">
-                            <input
-                              type="checkbox"
+                          <Label key={a.id} htmlFor={`asset-${a.id}`} className="flex items-center gap-2 cursor-pointer">
+                            <Checkbox
+                              id={`asset-${a.id}`}
+                              disabled={!checked && selectedAssetIds.length >= 50}
                               checked={checked}
-                              onChange={(e) => {
+                              onCheckedChange={(isChecked) => {
                                 setSelectedAssetIds((prev) =>
-                                  e.target.checked
+                                  isChecked === true
                                     ? [...prev, a.id]
                                     : prev.filter((id) => id !== a.id)
                                 );
@@ -1045,27 +1068,30 @@ export function AdminApp() {
                             <span className="truncate">
                               {a.display_name} ({a.version})
                             </span>
-                          </label>
+                          </Label>
                         );
                       })}
                     {assets.filter((a) => a.state === "ready").length === 0 && (
-                      <span className="text-muted-foreground">No ready assets yet.</span>
+                      <span className="text-muted-foreground">Upload a file or add a link in Assets.</span>
                     )}
                   </div>
                 </div>
                 <Button type="submit" className="w-full">
-                  Save Variant Mapping
+                  Save variant mapping
                 </Button>
-              </form>
+              </Form>
             </CardContent>
           </Card>
 
-          <Card className="lg:col-span-2">
+          <Card className="xl:col-span-2">
             <CardHeader>
-              <CardTitle className="text-base">Registered Variants</CardTitle>
+              <CardTitle className="text-base">Mapped variants</CardTitle>
             </CardHeader>
             <CardContent>
-              <Table>
+              {!products.length ? (
+                <p className="rounded-md border border-dashed px-4 py-5 text-sm text-muted-foreground">No variants mapped yet. Use the form to add your first mapping.</p>
+              ) : (
+              <Table aria-label="Mapped variants">
                 <TableHeader>
                   <TableRow>
                     <TableHead>Variant ID</TableHead>
@@ -1114,99 +1140,101 @@ export function AdminApp() {
                   })}
                 </TableBody>
               </Table>
+              )}
             </CardContent>
           </Card>
         </div>
       )}
 
       {tab === "assets" && (
-        <div className="grid gap-6 lg:grid-cols-3">
+        <div className="grid items-start gap-5 xl:grid-cols-3">
           <div className="space-y-6">
             <Card>
               <CardHeader>
                 <CardTitle className="text-base flex items-center gap-2">
-                  <Upload className="h-4 w-4" /> Direct R2 Multipart Upload
+                  <Upload className="h-4 w-4" /> Upload a file
                 </CardTitle>
                 <CardDescription>
-                  Streams 64 MiB chunks directly to private R2 without buffering in Worker memory.
+                  Upload a file to private storage before attaching it to a product.
                 </CardDescription>
               </CardHeader>
               <CardContent>
-                <form onSubmit={handleMultipartUpload} className="space-y-3">
-                  <div>
-                    <label className="text-xs font-medium block mb-1">Archive File</label>
-                    <Input
+                <Form onSave={handleMultipartUpload} className="space-y-3">
+                  <Field name="file" label="File">
+                  <Input
                       type="file"
                       onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
                       required
                     />
-                  </div>
-                  <div>
-                    <label className="text-xs font-medium block mb-1">Version Tag</label>
-                    <Input
+                </Field>
+                  <Field name="version" label="Version">
+                  <Input
                       value={uploadVersion}
                       onChange={(e) => setUploadVersion(e.target.value)}
-                      required
+                      maxLength={64}
+                    required
                     />
-                  </div>
+                </Field>
                   {uploadProgress !== null && (
                     <div className="space-y-1">
-                      <div className="h-2 w-full rounded bg-secondary overflow-hidden">
-                        <div
-                          className="h-full bg-primary transition-all"
-                          style={{ width: `${uploadProgress}%` }}
-                        />
-                      </div>
+                      <Progress value={uploadProgress} aria-label="File upload progress" />
                       <p className="text-xs text-muted-foreground">{uploadProgress}% uploaded</p>
                     </div>
                   )}
-                  <Button type="submit" className="w-full" disabled={!uploadFile || uploadProgress !== null}>
-                    Start Multipart Upload
+                  <Button type="submit" className="w-full" disabled={uploadProgress !== null}>
+                    Upload file
                   </Button>
-                </form>
+                </Form>
               </CardContent>
             </Card>
 
             <Card>
               <CardHeader>
                 <CardTitle className="text-base flex items-center gap-2">
-                  <Link2 className="h-4 w-4" /> Add External Link Asset
+                  <Link2 className="h-4 w-4" /> Add an external link
                 </CardTitle>
                 <CardDescription>
                   Attach an external HTTPS resource (e.g. Notion, Google Drive, or license doc).
                 </CardDescription>
               </CardHeader>
               <CardContent>
-                <form onSubmit={handleAddExternalAsset} className="space-y-3">
-                  <Input
+                <Form onSave={handleAddExternalAsset} className="space-y-3">
+                  <Field name="displayName" label="Display name">
+                    <Input
                     placeholder="Display name (e.g. Setup Guide)"
                     value={extName}
                     onChange={(e) => setExtName(e.target.value)}
-                    required
+                    maxLength={255} required
                   />
-                  <Input
+                  </Field>
+                  <Field name="externalUrl" label="Destination URL">
+                    <Input
                     type="url"
                     placeholder="https://..."
                     value={extUrl}
                     onChange={(e) => setExtUrl(e.target.value)}
-                    required
+                    pattern="https://.+" title="Enter a URL beginning with https://" required
                   />
+                  </Field>
                   <Button type="submit" variant="outline" className="w-full">
-                    Add External Link
+                    Add external link
                   </Button>
-                </form>
+                </Form>
               </CardContent>
             </Card>
           </div>
 
-          <Card className="lg:col-span-2">
+          <Card className="xl:col-span-2">
             <CardHeader>
               <CardTitle className="text-base flex items-center gap-2">
-                <HardDrive className="h-4 w-4" /> Private R2 &amp; External Asset Registry
+                <HardDrive className="h-4 w-4" /> Asset library
               </CardTitle>
             </CardHeader>
             <CardContent>
-              <Table>
+              {!assets.length ? (
+                <p className="rounded-md border border-dashed px-4 py-5 text-sm text-muted-foreground">No assets yet. Upload a file or add an external link to get started.</p>
+              ) : (
+              <Table aria-label="Asset library">
                 <TableHeader>
                   <TableRow>
                     <TableHead>Name</TableHead>
@@ -1251,41 +1279,43 @@ export function AdminApp() {
                   ))}
                 </TableBody>
               </Table>
+              )}
 
               {replaceSourceId && (
-                <form
-                  onSubmit={handleReplaceAsset}
+                <Form
+                  onSave={handleReplaceAsset}
                   className="mt-4 rounded-lg border bg-muted/30 p-4 space-y-3"
                 >
                   <p className="text-xs font-semibold">
                     Replace Asset (maps product &amp; optionally updates existing active orders)
                   </p>
-                  <select
-                    className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm"
+                  <Field name="newAssetId" label="Replacement asset">
+                  <NativeSelect
                     value={replaceTargetId}
                     onChange={(e) => setReplaceTargetId(e.target.value)}
                     required
                   >
-                    <option value="">— Select replacement ready asset —</option>
+                    <NativeSelectOption value="">— Select replacement ready asset —</NativeSelectOption>
                     {assets
                       .filter((a) => a.state === "ready" && a.id !== replaceSourceId)
                       .map((a) => (
-                        <option key={a.id} value={a.id}>
+                        <NativeSelectOption key={a.id} value={a.id}>
                           {a.display_name} ({a.version})
-                        </option>
+                        </NativeSelectOption>
                       ))}
-                  </select>
-                  <label className="flex items-center gap-2 text-xs">
-                    <input
-                      type="checkbox"
-                      checked={applyToExistingOrders}
-                      onChange={(e) => setApplyToExistingOrders(e.target.checked)}
+                  </NativeSelect>
+                  </Field>
+                  <Label htmlFor="replace-existing" className="min-h-8 items-center text-sm">
+                    <Checkbox
+                      id="replace-existing"
+                    checked={applyToExistingOrders}
+                      onCheckedChange={(checked) => setApplyToExistingOrders(checked === true)}
                     />
                     Update existing active/pending customer links (Shopify behavior)
-                  </label>
+                  </Label>
                   <div className="flex gap-2">
                     <Button type="submit" size="sm">
-                      Confirm Replace
+                      Replace asset
                     </Button>
                     <Button
                       type="button"
@@ -1296,7 +1326,7 @@ export function AdminApp() {
                       Cancel
                     </Button>
                   </div>
-                </form>
+                </Form>
               )}
             </CardContent>
           </Card>
@@ -1304,11 +1334,11 @@ export function AdminApp() {
       )}
 
       {tab === "settings" && (
-        <div className="grid gap-6 lg:grid-cols-2">
+        <div className="grid items-start gap-5 lg:grid-cols-2">
           <Card>
             <CardHeader>
               <CardTitle className="text-base flex items-center gap-2">
-                <Mail className="h-4 w-4" /> Delivery Email Template
+                <Mail className="h-4 w-4" /> Delivery email
               </CardTitle>
               <CardDescription>
                 Customize the post-purchase email sent to customers. Supported variables:{" "}
@@ -1318,111 +1348,104 @@ export function AdminApp() {
               </CardDescription>
             </CardHeader>
             <CardContent>
-              <form onSubmit={handleSaveEmailTemplate} className="space-y-4">
-                <div>
-                  <label className="text-xs font-medium block mb-1">Email Subject</label>
+              <Form onSave={handleSaveEmailTemplate} className="space-y-4">
+                <Field name="subject" label="Subject">
                   <Input
                     value={emailTpl.subject}
                     onChange={(e) => setEmailTpl({ ...emailTpl, subject: e.target.value })}
+                    maxLength={200}
                     required
                   />
-                </div>
-                <div>
-                  <label className="text-xs font-medium block mb-1">Heading</label>
+                </Field>
+                <Field name="heading" label="Heading">
                   <Input
                     value={emailTpl.heading}
                     onChange={(e) => setEmailTpl({ ...emailTpl, heading: e.target.value })}
+                    maxLength={200}
                     required
                   />
-                </div>
-                <div>
-                  <label className="text-xs font-medium block mb-1">Body Copy</label>
-                  <textarea
+                </Field>
+                <Field name="bodyText" label="Message">
+                  <Textarea
                     rows={4}
-                    className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     value={emailTpl.bodyText}
                     onChange={(e) => setEmailTpl({ ...emailTpl, bodyText: e.target.value })}
+                    maxLength={4000}
                     required
                   />
-                </div>
-                <div>
-                  <label className="text-xs font-medium block mb-1">Button Label</label>
+                </Field>
+                <Field name="buttonText" label="Button label">
                   <Input
                     value={emailTpl.buttonText}
                     onChange={(e) => setEmailTpl({ ...emailTpl, buttonText: e.target.value })}
+                    maxLength={80}
                     required
                   />
-                </div>
-                <Button type="submit">Save Email Template</Button>
-              </form>
+                </Field>
+                <Button type="submit">Save email template</Button>
+              </Form>
             </CardContent>
           </Card>
 
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">Store Default Access Policy</CardTitle>
+              <CardTitle className="text-base">Default access policy</CardTitle>
               <CardDescription>
                 Default rules snapshotted onto new orders unless overridden per variant.
               </CardDescription>
             </CardHeader>
             <CardContent>
-              <form onSubmit={handleSavePolicy} className="space-y-4">
-                <div>
-                  <label className="text-xs font-medium block mb-1">
-                    Default Entitlement Expiry (days)
-                  </label>
+              <Form onSave={handleSavePolicy} className="space-y-4">
+                <Field name="entitlementExpiryDays" label="Access duration (days)">
                   <Input
-                    type="number"
+                    type="number" required
                     min={1}
                     max={365}
                     value={policy.entitlementExpiryDays}
                     onChange={(e) =>
                       setPolicy({
                         ...policy,
-                        entitlementExpiryDays: Math.max(1, parseInt(e.target.value, 10) || 7),
+                        entitlementExpiryDays: e.target.value,
                       })
                     }
                   />
-                </div>
-                <div>
-                  <label className="text-xs font-medium block mb-1">
-                    Default Max Download Sessions per Asset
-                  </label>
+                </Field>
+                <Field name="maxDownloadSessionsPerAsset" label="Download sessions per asset">
                   <Input
-                    type="number"
+                    type="number" required
                     min={1}
                     max={50}
                     value={policy.maxDownloadSessionsPerAsset}
                     onChange={(e) =>
                       setPolicy({
                         ...policy,
-                        maxDownloadSessionsPerAsset: Math.max(1, parseInt(e.target.value, 10) || 3),
+                        maxDownloadSessionsPerAsset: e.target.value,
                       })
                     }
                   />
-                </div>
-                <label className="flex items-center gap-2 text-xs">
-                  <input
-                    type="checkbox"
+                </Field>
+                <Label htmlFor="allow-zero-price" className="min-h-8 items-center text-sm">
+                  <Checkbox
+                    id="allow-zero-price"
                     checked={policy.allowZeroPriceOrders}
-                    onChange={(e) =>
-                      setPolicy({ ...policy, allowZeroPriceOrders: e.target.checked })
+                    onCheckedChange={(checked) =>
+                      setPolicy({ ...policy, allowZeroPriceOrders: checked === true })
                     }
                   />
                   Allow $0.00 / 100% discounted paid orders
-                </label>
-                <label className="flex items-center gap-2 text-xs">
-                  <input
-                    type="checkbox"
+                </Label>
+                <Label htmlFor="grant-per-quantity" className="min-h-8 items-center text-sm">
+                  <Checkbox
+                    id="grant-per-quantity"
                     checked={policy.grantPerQuantity}
-                    onChange={(e) =>
-                      setPolicy({ ...policy, grantPerQuantity: e.target.checked })
+                    onCheckedChange={(checked) =>
+                      setPolicy({ ...policy, grantPerQuantity: checked === true })
                     }
                   />
                   Multiply download sessions by purchased quantity
-                </label>
-                <Button type="submit">Save Access Policy</Button>
-              </form>
+                </Label>
+                <Button type="submit">Save access policy</Button>
+              </Form>
             </CardContent>
           </Card>
         </div>
@@ -1432,7 +1455,7 @@ export function AdminApp() {
         <Card>
           <CardHeader>
             <CardTitle className="text-base flex items-center gap-2">
-              <CheckCircle2 className="h-4 w-4 text-emerald-600" /> Pilot & Shopify Store Launch Checklist
+              <CheckCircle2 className="h-4 w-4 text-emerald-600" /> Store setup checklist
             </CardTitle>
             <CardDescription>
               Phase 1 supports merchant-configured Shopify webhooks; Phase 8 supports full Shopify App Store OAuth.
@@ -1472,6 +1495,8 @@ export function AdminApp() {
           </CardContent>
         </Card>
       )}
+        </div>}
+      </main>
     </div>
   );
 }
