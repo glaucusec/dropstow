@@ -1,0 +1,18 @@
+api_version = "2025-04"
+
+[[extensions]]
+type = "ui_extension"
+name = "Digital Download Block"
+handle = "digital-download-block"
+
+[[extensions.targeting]]
+module = "./src/ThankYouBlock.tsx"
+target = "purchase.thank-you.block.render"
+
+[[extensions.targeting]]
+module = "./src/ThankYouBlock.tsx"
+target = "customer-account.order-status.block.render"
+
+[extensions.capabilities]
+network_access = true
+api_access = false

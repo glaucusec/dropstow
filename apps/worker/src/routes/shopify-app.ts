@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { DEFAULT_TENANT_POLICY, ErrorCode } from "@revsoliq/contracts";
 import { fetchShopifyVariantsGraphql } from "../integrations/shopify.js";
-import { decryptText, encryptText, randomToken } from "../security/crypto.js";
+import { decryptText, encryptText, randomToken, sha256Hex } from "../security/crypto.js";
 import {
   verifyShopifyOAuthCallback,
   verifyShopifySessionToken,
@@ -228,4 +228,78 @@ shopifyAppRoutes.post("/api/sync-products", async (c) => {
   }
 
   return c.json({ ok: true, syncedCount: variants.length });
+});
+
+export function extractShopifyOrderId(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("gid://shopify/Order/")) {
+    return trimmed.slice("gid://shopify/Order/".length);
+  }
+  return trimmed;
+}
+
+/**
+ * Checkout Thank You & Customer Account Order Status UI Extension endpoint.
+ * Returns { available: true, portalUrl } ONLY when the order has active (auto-fulfilled) entitlements.
+ * Matches Shopify Digital Downloads rule: `Send manually` hides the button on Thank You & Order Status pages.
+ */
+shopifyAppRoutes.get("/api/order-portal-link", async (c) => {
+  const authHeader = c.req.header("authorization");
+  const token = authHeader?.startsWith("Bearer ") ? authHeader.slice(7) : undefined;
+  const claims = await verifyShopifySessionToken(token, c.env.SHOPIFY_API_KEY, c.env.SHOPIFY_API_SECRET);
+
+  if (!claims) {
+    return c.json(
+      { error: { code: ErrorCode.UNAUTHORIZED, message: "Invalid Shopify session token", correlationId: c.var.correlationId } },
+      401
+    );
+  }
+
+  const rawOrderId = c.req.query("orderId");
+  if (!rawOrderId) {
+    return c.json({ available: false }, 200);
+  }
+
+  const shopifyOrderId = extractShopifyOrderId(rawOrderId);
+  const nowIso = new Date().toISOString();
+
+  const order = await c.env.DB.prepare(
+    `SELECT o.id, o.tenant_id, o.payment_state
+     FROM orders o
+     JOIN tenants t ON t.id = o.tenant_id
+     WHERE t.shop_domain = ? AND o.shopify_order_id = ?`
+  )
+    .bind(claims.shopDomain, shopifyOrderId)
+    .first<{ id: string; tenant_id: string; payment_state: string }>();
+
+  if (!order || order.payment_state !== "paid") {
+    return c.json({ available: false }, 200);
+  }
+
+  const activeEnt = await c.env.DB.prepare(
+    `SELECT expires_at FROM entitlements
+     WHERE tenant_id = ? AND order_id = ? AND state = 'active' AND expires_at > ?
+     ORDER BY expires_at DESC LIMIT 1`
+  )
+    .bind(order.tenant_id, order.id, nowIso)
+    .first<{ expires_at: string }>();
+
+  if (!activeEnt) {
+    return c.json({ available: false }, 200);
+  }
+
+  const rawPortalToken = randomToken(32);
+  const tokenHash = await sha256Hex(rawPortalToken);
+  await c.env.DB.prepare(
+    `INSERT INTO portal_tokens (id, tenant_id, order_id, token_hash, expires_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  )
+    .bind(crypto.randomUUID(), order.tenant_id, order.id, tokenHash, activeEnt.expires_at, nowIso)
+    .run();
+
+  return c.json({
+    available: true,
+    portalUrl: `${c.env.PUBLIC_BASE_URL}/access/${encodeURIComponent(rawPortalToken)}`,
+    expiresAt: activeEnt.expires_at,
+  });
 });
