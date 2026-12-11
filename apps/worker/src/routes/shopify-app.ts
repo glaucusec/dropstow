@@ -9,6 +9,8 @@ import {
 } from "../security/shopify-session.js";
 import type { AppVariables, Env } from "../types.js";
 
+import { catalogRoutes } from "./catalog.js";
+
 export const shopifyAppRoutes = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 
 function isValidShopDomain(shop: string | undefined): shop is string {
@@ -303,3 +305,35 @@ shopifyAppRoutes.get("/api/order-portal-link", async (c) => {
     expiresAt: activeEnt.expires_at,
   });
 });
+
+const merchantCatalog = new Hono<{ Bindings: Env; Variables: AppVariables }>();
+merchantCatalog.use("*", async (c, next) => {
+  const token = c.req.header("authorization")?.match(/^Bearer (.+)$/)?.[1];
+  const claims = await verifyShopifySessionToken(token, c.env.SHOPIFY_API_KEY, c.env.SHOPIFY_API_SECRET);
+  const origin = claims && `https://${claims.shopDomain}`;
+
+  if (!claims || claims.iss !== `${origin}/admin` || claims.dest.replace(/\/$/, "") !== origin) {
+    return c.json(
+      { error: { code: ErrorCode.UNAUTHORIZED, message: "Open Dropstow from Shopify Admin.", correlationId: c.var.correlationId } },
+      401
+    );
+  }
+
+  const install = await c.env.DB.prepare(
+    "SELECT tenant_id FROM shopify_app_installations WHERE shop_domain = ? AND uninstalled_at IS NULL"
+  ).bind(claims.shopDomain).first<{ tenant_id: string }>();
+
+  if (!install) {
+    return c.json(
+      { error: { code: ErrorCode.NOT_FOUND, message: "Active Shopify installation not found", correlationId: c.var.correlationId } },
+      404
+    );
+  }
+
+  c.set("tenantId", install.tenant_id);
+  c.set("adminIdentity", `shopify:${claims.shopDomain}:${claims.sub}`);
+  await next();
+});
+
+merchantCatalog.route("/", catalogRoutes);
+shopifyAppRoutes.route("/api/catalog", merchantCatalog);

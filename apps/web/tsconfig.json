@@ -1,6 +1,7 @@
 {
   "extends": "astro/tsconfigs/strict",
   "compilerOptions": {
+    "types": ["@shopify/polaris-types"],
     "jsx": "react-jsx",
     "jsxImportSource": "react",
     "baseUrl": ".",

@@ -17,7 +17,7 @@ const steps = [
 <BaseLayout title="Dropstow for Shopify">
   <PublicHeader />
   <main>
-    <section class="border-b bg-card">
+    <section class="border-b">
       <div class="mx-auto grid max-w-site items-center gap-10 px-4 py-12 sm:px-6 md:grid-cols-2 md:py-20">
         <div class="space-y-5">
           <Typography as="h1" variant="display" className="max-w-xl">Deliver large digital files from Shopify</Typography>
@@ -28,15 +28,15 @@ const steps = [
             Connect Shopify <ArrowRight size={16} aria-hidden="true" />
           </a>
         </div>
-        <figure class="rounded-lg border bg-background p-4 sm:p-6">
-          <figcaption class="mb-3 text-sm font-medium text-muted-foreground">Example customer download</figcaption>
+        <figure class="rounded-xl border bg-card p-4 shadow-xs sm:p-6">
+          <figcaption class="mb-3 text-sm font-semibold text-foreground">Example customer download</figcaption>
           <Card className="gap-0 py-0">
             <CardHeader className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3">
               <CardTitle className="text-sm">Order #1042</CardTitle>
               <CardAction><Badge variant="success">Email verified</Badge></CardAction>
             </CardHeader>
             <CardContent className="flex items-center gap-3 p-4">
-              <span class="grid size-10 shrink-0 place-items-center rounded-md bg-secondary"><Download size={18} aria-hidden="true" /></span>
+              <span class="grid size-10 shrink-0 place-items-center rounded-lg bg-secondary"><Download size={18} aria-hidden="true" /></span>
               <div class="min-w-0">
                 <p class="break-words text-sm font-semibold">Studio sound library.zip</p>
                 <p class="text-xs text-muted-foreground">12 GB · Resumable download</p>

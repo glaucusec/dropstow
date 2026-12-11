@@ -56,7 +56,7 @@ app.on("GET", ["/app", "/app/"], async (c, next) => {
   return new HTMLRewriter().on("head", {
     element(head) {
       head.prepend(
-        `<meta name="shopify-disabled-features" content="fetch"><meta name="shopify-api-key" content="${key}"><script src="https://cdn.shopify.com/shopifycloud/app-bridge.js"></script>`,
+        `<meta name="shopify-disabled-features" content="fetch"><meta name="shopify-api-key" content="${key}"><script src="https://cdn.shopify.com/shopifycloud/app-bridge.js"></script><script src="https://cdn.shopify.com/shopifycloud/polaris-2.js"></script>`,
         { html: true }
       );
     },

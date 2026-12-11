@@ -71,48 +71,46 @@ export function DashboardOverview({
 
   return (
     <div className="space-y-5">
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-        <Card className="gap-0 py-0">
-          <CardHeader className="border-b py-4">
-            <CardTitle className="flex items-center gap-2 text-sm"><TrendingUp className="size-4 text-muted-foreground" aria-hidden="true" /> Order activity</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4 py-5">
-            <div className="flex flex-wrap items-start justify-between gap-3">
+      <Card className="gap-0 py-0">
+        <CardHeader className="border-b py-4">
+          <CardTitle className="flex items-center gap-2 text-sm"><LayoutGrid className="size-4 text-muted-foreground" aria-hidden="true" /> Store summary</CardTitle>
+        </CardHeader>
+        <CardContent className="grid grid-cols-2 p-0 [&>*:nth-child(-n+2)]:border-b [&>*:nth-child(odd)]:border-r md:grid-cols-4 md:[&>*:nth-child(-n+2)]:border-b-0 md:[&>*:not(:last-child)]:border-r">
+          {summary.map(({ icon: Icon, label, value, href }) => (
+            <div key={label} className="flex min-w-0 flex-col justify-between gap-4 p-4 sm:p-5">
+              <Badge variant="outline" className="size-8 rounded-md text-muted-foreground"><Icon aria-hidden="true" /></Badge>
               <div>
-                <p className="text-sm text-muted-foreground">Orders imported</p>
-                <p className="mt-0.5 text-2xl font-semibold tracking-tight tabular-nums">{series.length ? count.format(periodOrders) : "—"}</p>
+                <Typography variant="value">{value}</Typography>
+                {href ? <Button asChild variant="link" className="h-auto min-h-0 justify-start whitespace-normal p-0 text-left text-muted-foreground"><a href={href}>{label}</a></Button> : <p className="text-sm text-muted-foreground">{label}</p>}
               </div>
-              <NativeSelect size="sm" aria-label="Order activity date range" value={days} onChange={(event) => setDays(Number(event.target.value))}>
-                {[7, 14, 30].map((range) => <NativeSelectOption key={range} value={range}>Last {range} days</NativeSelectOption>)}
-              </NativeSelect>
             </div>
-            {series.length ? (
-              <React.Suspense fallback={<div className="grid h-64 place-items-center text-sm text-muted-foreground" role="status">Loading chart…</div>}>
-                <OrderActivityChart series={series} />
-              </React.Suspense>
-            ) : (
-              <Empty className="h-64"><EmptyHeader><EmptyTitle>Order activity unavailable</EmptyTitle></EmptyHeader></Empty>
-            )}
-          </CardContent>
-        </Card>
+          ))}
+        </CardContent>
+      </Card>
 
-        <Card className="gap-0 py-0">
-          <CardHeader className="border-b py-4">
-            <CardTitle className="flex items-center gap-2 text-sm"><LayoutGrid className="size-4 text-muted-foreground" aria-hidden="true" /> Store summary</CardTitle>
-          </CardHeader>
-          <CardContent className="grid flex-1 grid-cols-2 p-0 [&>*:nth-child(-n+2)]:border-b [&>*:nth-child(odd)]:border-r">
-            {summary.map(({ icon: Icon, label, value, href }) => (
-              <div key={label} className="flex min-w-0 flex-col justify-between gap-4 p-4 sm:p-5">
-                <Badge variant="outline" className="size-8 rounded-md text-muted-foreground"><Icon aria-hidden="true" /></Badge>
-                <div>
-                  <Typography variant="value">{value}</Typography>
-                  {href ? <Button asChild variant="link" className="h-auto min-h-0 justify-start whitespace-normal p-0 text-left text-muted-foreground"><a href={href}>{label}</a></Button> : <p className="text-sm text-muted-foreground">{label}</p>}
-                </div>
-              </div>
-            ))}
-          </CardContent>
-        </Card>
-      </div>
+      <Card className="gap-0 py-0">
+        <CardHeader className="border-b py-4">
+          <CardTitle className="flex items-center gap-2 text-sm"><TrendingUp className="size-4 text-muted-foreground" aria-hidden="true" /> Order activity</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4 py-5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <p className="text-sm text-muted-foreground">Orders imported</p>
+              <p className="mt-0.5 text-2xl font-semibold tracking-tight tabular-nums">{series.length ? count.format(periodOrders) : "—"}</p>
+            </div>
+            <NativeSelect size="sm" aria-label="Order activity date range" value={days} onChange={(event) => setDays(Number(event.target.value))}>
+              {[7, 14, 30].map((range) => <NativeSelectOption key={range} value={range}>Last {range} days</NativeSelectOption>)}
+            </NativeSelect>
+          </div>
+          {series.length ? (
+            <React.Suspense fallback={<div className="grid h-64 place-items-center text-sm text-muted-foreground" role="status">Loading chart…</div>}>
+              <OrderActivityChart series={series} />
+            </React.Suspense>
+          ) : (
+            <Empty className="h-64"><EmptyHeader><EmptyTitle>Order activity unavailable</EmptyTitle></EmptyHeader></Empty>
+          )}
+        </CardContent>
+      </Card>
 
       <div className="grid gap-5 sm:grid-cols-3">
         {indicators.map(({ icon: Icon, label, value, description, href, link }) => (

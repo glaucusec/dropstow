@@ -1,8 +1,9 @@
+import { uploadAsset } from "@/lib/multipart-upload";
 import { Typography } from "@/components/ui/typography";
 import * as React from "react";
 import {
   CreateExternalAssetSchema, CreateProductMappingSchema, EmailTemplateSchema,
-  InitUploadSchema, ReplaceAssetSchema, TenantPolicySchema, formatBytes,
+  ReplaceAssetSchema, TenantPolicySchema, formatBytes,
 } from "@dropstow/contracts";
 import {
   AlertTriangle,
@@ -596,87 +597,25 @@ export function AdminApp() {
     if (uploadFile.name.length > 255) invalidField("file", "Use a filename with at most 255 characters.");
     setError(null);
     setNotice(null);
-    const partSize = 64 * 1024 * 1024; // 64 MiB chunks
-    if (Math.ceil(uploadFile.size / partSize) > 10000) invalidField("file", "This file is too large to upload.");
-    const upload = validatePayload(InitUploadSchema.safeParse({
-      displayName: uploadFile.name,
-      version: uploadVersion.trim(),
-      expectedSize: uploadFile.size,
-      contentType: uploadFile.type || "application/octet-stream",
-      partSize,
-    }));
-    const initRes = await fetch("/api/admin/uploads/init", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Requested-With": "fetch",
-      },
-      body: JSON.stringify(upload),
-    });
-
-    if (!initRes.ok) {
-      const data = await initRes.json().catch(() => null);
-      invalidField("", data?.error?.message ?? "Upload initialization failed.");
-    }
-
-    const { uploadId } = (await initRes.json()) as { uploadId: string };
-    setUploadProgress(0);
-    const totalParts = Math.max(1, Math.ceil(uploadFile.size / partSize));
-    const completedParts: Array<{ partNumber: number; etag: string }> = [];
-
     try {
-      for (let partNumber = 1; partNumber <= totalParts; partNumber++) {
-        const start = (partNumber - 1) * partSize;
-        const end = Math.min(uploadFile.size, start + partSize);
-        const chunk = uploadFile.slice(start, end);
-
-        const signRes = await fetch(`/api/admin/uploads/${encodeURIComponent(uploadId)}/parts`, {
+      await uploadAsset(uploadFile, uploadVersion, async <T,>(path: string, body?: unknown) => {
+        const response = await fetch(`/api/admin${path}`, {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Requested-With": "fetch",
-          },
-          body: JSON.stringify({ partNumber }),
+          headers: { "Content-Type": "application/json", "X-Requested-With": "fetch" },
+          body: JSON.stringify(body),
         });
-        if (!signRes.ok) throw new Error("Failed to sign upload part");
-        const { signedUrl } = (await signRes.json()) as { signedUrl: string };
-
-        const putRes = await fetch(signedUrl, {
-          method: "PUT",
-          body: chunk,
-        });
-        if (!putRes.ok) throw new Error(`Part ${partNumber} upload failed (${putRes.status})`);
-
-        const etag = putRes.headers.get("etag") ?? putRes.headers.get("ETag") ?? "";
-        completedParts.push({ partNumber, etag: etag.replace(/"/g, "") });
-        setUploadProgress(Math.round((partNumber / totalParts) * 100));
-      }
-
-      const completeRes = await fetch(
-        `/api/admin/uploads/${encodeURIComponent(uploadId)}/complete`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Requested-With": "fetch",
-          },
-          body: JSON.stringify({ parts: completedParts }),
-        }
-      );
-      if (!completeRes.ok) throw new Error("Upload completion check failed");
-
+        const data = await response.json().catch(() => null);
+        if (!response.ok) throw new Error(data?.error?.message ?? "Upload request failed.");
+        return data as T;
+      }, setUploadProgress);
       setNotice(`Uploaded ${uploadFile.name} (${formatBytes(uploadFile.size)}) to private R2.`);
       form.reset();
       setUploadFile(null);
-      setUploadProgress(null);
       await loadAll();
-    } catch (err) {
-      await fetch(`/api/admin/uploads/${encodeURIComponent(uploadId)}/abort`, {
-        method: "POST",
-        headers: { "X-Requested-With": "fetch" },
-      }).catch(() => {});
+    } catch (error) {
+      invalidField("", error instanceof Error ? error.message : "Upload failed.");
+    } finally {
       setUploadProgress(null);
-      invalidField("", err instanceof Error ? err.message : "Upload failed.");
     }
   }
 
@@ -688,7 +627,7 @@ export function AdminApp() {
       }}>Skip to content</a>
       <aside className="console-sidebar">
         <a href="/" className="console-brand">
-          <Package size={20} aria-hidden="true" />
+          <span className="brand-mark"><Package size={18} aria-hidden="true" /></span>
           <span>Dropstow <small>Operator console</small></span>
         </a>
         <nav aria-label="Operator console" className="console-nav">

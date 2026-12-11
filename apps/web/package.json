@@ -13,6 +13,7 @@
     "@astrojs/check": "^0.9.4",
     "@astrojs/react": "^4.2.1",
     "@dropstow/contracts": "workspace:*",
+    "@shopify/polaris-types": "^2.0.0",
     "@tailwindcss/vite": "^4.1.3",
     "astro": "^5.6.1",
     "class-variance-authority": "^0.7.1",

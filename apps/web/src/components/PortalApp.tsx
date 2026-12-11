@@ -189,8 +189,8 @@ export function PortalApp() {
 
   if (order) {
     return (
-      <main className="mx-auto max-w-3xl px-4 py-12 space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-4">
+      <main className="mx-auto max-w-3xl space-y-5 px-4 py-8 sm:py-12">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b pb-4">
           <div>
             <p className="text-sm font-medium text-muted-foreground">
               {order.brandName}
@@ -318,10 +318,10 @@ export function PortalApp() {
   }
 
   return (
-    <main className="mx-auto max-w-md px-4 py-16">
+    <main className="mx-auto max-w-md px-4 py-10 sm:py-16">
       <Card>
         <CardHeader>
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+          <div className="flex items-center gap-2 text-sm font-semibold text-muted-foreground">
             <Lock className="h-3.5 w-3.5" />
             <span>{landing?.brandName ?? "Digital Delivery"}</span>
           </div>
