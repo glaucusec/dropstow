@@ -95,10 +95,16 @@ adminRoutes.get("/me", async (c) => {
 adminRoutes.get("/overview", async (c) => {
   const tenantId = c.var.tenantId!;
 
-  const [ordersCount, inboxPending, outboxCounts, storageUsed, exceptions] = await Promise.all([
-    c.env.DB.prepare("SELECT COUNT(*) AS cnt FROM orders WHERE tenant_id = ?")
+  const firstDay = new Date();
+  firstDay.setUTCHours(0, 0, 0, 0);
+  firstDay.setUTCDate(firstDay.getUTCDate() - 29);
+  const endDay = new Date(firstDay);
+  endDay.setUTCDate(endDay.getUTCDate() + 30);
+
+  const [ordersCount, inboxPending, outboxCounts, storageUsed, exceptions, activity] = await Promise.all([
+    c.env.DB.prepare("SELECT COUNT(*) AS cnt, COUNT(CASE WHEN payment_state = 'review' THEN 1 END) AS review_count FROM orders WHERE tenant_id = ?")
       .bind(tenantId)
-      .first<{ cnt: number }>(),
+      .first<{ cnt: number; review_count: number }>(),
     c.env.DB.prepare(
       "SELECT COUNT(*) AS cnt FROM webhook_inbox WHERE tenant_id = ? AND state IN ('pending', 'processing', 'failed', 'dlq')"
     )
@@ -121,14 +127,33 @@ adminRoutes.get("/overview", async (c) => {
     )
       .bind(tenantId)
       .all(),
+    c.env.DB.prepare(
+      `SELECT SUBSTR(created_at, 1, 10) AS day, COUNT(*) AS orders,
+              SUM(CASE WHEN payment_state = 'review' THEN 1 ELSE 0 END) AS review
+       FROM orders
+       WHERE tenant_id = ? AND created_at >= ? AND created_at < ?
+       GROUP BY day`
+    )
+      .bind(tenantId, firstDay.toISOString(), endDay.toISOString())
+      .all<{ day: string; orders: number; review: number }>(),
   ]);
+
+  const activityByDay = new Map(activity.results.map((row) => [row.day, row]));
+  const orderActivity = Array.from({ length: 30 }, (_, index) => {
+    const date = new Date(firstDay);
+    date.setUTCDate(date.getUTCDate() + index);
+    const day = date.toISOString().slice(0, 10);
+    return activityByDay.get(day) ?? { day, orders: 0, review: 0 };
+  });
 
   return c.json({
     totalOrders: ordersCount?.cnt ?? 0,
+    reviewCount: ordersCount?.review_count ?? 0,
     pendingInbox: inboxPending?.cnt ?? 0,
     outboxByState: Object.fromEntries(outboxCounts.results.map((r) => [r.state, r.cnt])),
     storageUsedBytes: storageUsed?.total_bytes ?? 0,
     reviewOrders: exceptions.results,
+    orderActivity,
   });
 });
 
