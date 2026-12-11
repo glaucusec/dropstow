@@ -152,9 +152,65 @@ describe("integration: HTTP webhooks, OTP portal flow & tenant isolation", () =>
       )
       .run(nowIso, nowIso);
 
+    // Unauthenticated admin request must fail with 401
+    const unauthRes = await worker.fetch(
+      new Request("https://api.example.com/api/admin/me"),
+      env
+    );
+    expect(unauthRes.status).toBe(401);
+
+    // Wrong password -> 401
+    const badLoginRes = await worker.fetch(
+      new Request("https://api.example.com/api/admin/login", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "fetch",
+        },
+        body: JSON.stringify({
+          email: "dev-operator@example.com",
+          password: "wrong-password",
+        }),
+      }),
+      env
+    );
+    expect(badLoginRes.status).toBe(401);
+
+    // Valid static login -> 200 & sets HttpOnly session cookie
+    const goodLoginRes = await worker.fetch(
+      new Request("https://api.example.com/api/admin/login", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "fetch",
+        },
+        body: JSON.stringify({
+          email: "dev-operator@example.com",
+          password: env.ADMIN_PASSWORD,
+        }),
+      }),
+      env
+    );
+    expect(goodLoginRes.status).toBe(200);
+    const setCookieHeader = goodLoginRes.headers.get("set-cookie") ?? "";
+    expect(setCookieHeader).toContain("dropstow_admin_session=");
+    expect(setCookieHeader.toLowerCase()).toContain("httponly");
+    const cookiePair = setCookieHeader.split(";")[0]!;
+
+    // Authenticated /me -> 200
+    const meRes = await worker.fetch(
+      new Request("https://api.example.com/api/admin/me", {
+        headers: { Cookie: cookiePair },
+      }),
+      env
+    );
+    expect(meRes.status).toBe(200);
+
     // Cross-tenant admin check: operator of t-b requests ord-a -> 404
     const crossTenantRes = await worker.fetch(
-      new Request("https://api.example.com/api/admin/orders/ord-a"),
+      new Request("https://api.example.com/api/admin/orders/ord-a", {
+        headers: { Cookie: cookiePair },
+      }),
       env
     );
     expect(crossTenantRes.status).toBe(404);

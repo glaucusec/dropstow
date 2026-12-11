@@ -6,9 +6,14 @@ export interface Env {
   ADMIN_ORIGIN: string;
   DELIVERY_ENABLED: string;
 
-  // Cloudflare Access
+  // Cloudflare Access (optional)
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUDIENCE?: string;
+
+  // Single-user Admin Login
+  ADMIN_EMAIL?: string;
+  ADMIN_PASSWORD?: string;
+  ADMIN_SESSION_SECRET?: string;
 
   // Bindings
   DB: D1Database;

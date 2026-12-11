@@ -34,7 +34,29 @@ it("returns 30 UTC days of order activity for the signed-in tenant", async () =>
       insertOrder.run(id, tenant, id, id, state, createdAt, createdAt);
     }
 
-    const response = await worker.fetch(new Request("https://admin.example.test/api/admin/overview"), env);
+    const loginRes = await worker.fetch(
+      new Request("https://admin.example.test/api/admin/login", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "fetch",
+        },
+        body: JSON.stringify({
+          email: env.ADMIN_EMAIL,
+          password: env.ADMIN_PASSWORD,
+        }),
+      }),
+      env
+    );
+    expect(loginRes.status).toBe(200);
+    const cookie = (loginRes.headers.get("set-cookie") ?? "").split(";")[0]!;
+
+    const response = await worker.fetch(
+      new Request("https://admin.example.test/api/admin/overview", {
+        headers: { Cookie: cookie },
+      }),
+      env
+    );
     expect(response.status).toBe(200);
     const overview = await response.json() as {
       reviewCount: number;

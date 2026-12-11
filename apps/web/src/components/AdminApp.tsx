@@ -15,6 +15,8 @@ import {
   CheckCircle2,
   HardDrive,
   Link2,
+  Lock,
+  LogOut,
   Mail,
   Package,
   RefreshCw,
@@ -247,13 +249,23 @@ export function AdminApp() {
   const [uploadVersion, setUploadVersion] = React.useState("v1.0.0");
   const [uploadProgress, setUploadProgress] = React.useState<number | null>(null);
 
+  // Admin login state
+  const [loginEmail, setLoginEmail] = React.useState("");
+  const [loginPassword, setLoginPassword] = React.useState("");
+  const [loginPending, setLoginPending] = React.useState(false);
+  const [loginError, setLoginError] = React.useState<string | null>(null);
+
   const loadAll = React.useCallback(async () => {
     setError(null);
     try {
       const meRes = await fetch("/api/admin/me");
+      if (meRes.status === 401) {
+        setMe(null);
+        return;
+      }
       if (!meRes.ok) {
         const err = await meRes.json().catch(() => null);
-        setError(err?.error?.message ?? "Unauthorized: Cloudflare Access session required.");
+        setError(err?.error?.message ?? "Authentication failed.");
         return;
       }
       setMe(await meRes.json());
@@ -619,6 +631,114 @@ export function AdminApp() {
     }
   }
 
+  async function handleLogin(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setLoginPending(true);
+    setLoginError(null);
+    try {
+      const res = await fetch("/api/admin/login", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "fetch",
+        },
+        body: JSON.stringify({
+          email: loginEmail.trim(),
+          password: loginPassword,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setLoginError(data?.error?.message ?? "Invalid email or password.");
+        return;
+      }
+      setLoginPassword("");
+      setLoading(true);
+      await loadAll();
+    } catch {
+      setLoginError("Could not reach the authentication service.");
+    } finally {
+      setLoginPending(false);
+      setLoading(false);
+    }
+  }
+
+  async function handleLogout() {
+    await fetch("/api/admin/logout", {
+      method: "POST",
+      headers: { "X-Requested-With": "fetch" },
+    }).catch(() => {});
+    setMe(null);
+    setOverview(null);
+    setSelectedOrder(null);
+  }
+
+  if (loading) {
+    return (
+      <div className="mx-auto max-w-md px-4 py-20">
+        <Card>
+          <CardContent className="pt-6 text-center text-sm text-muted-foreground" role="status">
+            Checking operator session…
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  if (!me) {
+    return (
+      <div className="mx-auto max-w-md px-4 py-20">
+        <Card>
+          <CardHeader>
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              <Lock size={14} aria-hidden="true" />
+              <span>Dropstow Operator Console</span>
+            </div>
+            <CardTitle className="text-xl mt-1">Sign in</CardTitle>
+            <CardDescription>
+              Enter your operator email and password to access the console.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <form onSubmit={handleLogin} className="space-y-4">
+              {loginError && (
+                <Alert variant="destructive">
+                  <AlertDescription>{loginError}</AlertDescription>
+                </Alert>
+              )}
+              <div className="space-y-1.5">
+                <Label htmlFor="admin-login-email">Email</Label>
+                <Input
+                  id="admin-login-email"
+                  type="email"
+                  autoComplete="username"
+                  placeholder="admin@example.com"
+                  value={loginEmail}
+                  onChange={(e) => setLoginEmail(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="admin-login-password">Password</Label>
+                <Input
+                  id="admin-login-password"
+                  type="password"
+                  autoComplete="current-password"
+                  value={loginPassword}
+                  onChange={(e) => setLoginPassword(e.target.value)}
+                  required
+                />
+              </div>
+              <Button type="submit" className="w-full" disabled={loginPending}>
+                {loginPending ? "Signing in…" : "Sign in"}
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
   return (
     <div className="console">
       <a className="skip-link" href="#console-content" onClick={(event) => {
@@ -640,7 +760,12 @@ export function AdminApp() {
             </Button>
           ))}
         </nav>
-        <Button asChild variant="ghost" className="console-home justify-start"><a href="/"><ArrowLeft size={16} aria-hidden="true" /> Dropstow home</a></Button>
+        <div className="flex flex-col gap-1">
+          <Button variant="ghost" className="console-home justify-start" onClick={handleLogout}>
+            <LogOut size={16} aria-hidden="true" /> Sign out
+          </Button>
+          <Button asChild variant="ghost" className="console-home justify-start"><a href="/"><ArrowLeft size={16} aria-hidden="true" /> Dropstow home</a></Button>
+        </div>
       </aside>
       <main id="console-content" className="console-main" tabIndex={-1}>
         <header className="flex flex-wrap items-start justify-between gap-3">

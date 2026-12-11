@@ -135,6 +135,11 @@ export const EmailTemplateSchema = z.object({
 
 export type EmailTemplateConfig = z.infer<typeof EmailTemplateSchema>;
 
+export const AdminLoginSchema = z.object({
+  email: z.string().email(),
+  password: z.string().min(1).max(256),
+});
+
 export const ReplaceAssetSchema = z.object({
   newAssetId: z.string().min(1),
   applyToExistingOrders: z.boolean().default(true),

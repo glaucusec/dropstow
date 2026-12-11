@@ -1,5 +1,70 @@
 import type { Env } from "../types.js";
-import { fromBase64Url } from "./crypto.js";
+import { constantTimeEqualHex, fromBase64Url, sha256Hex, toBase64Url } from "./crypto.js";
+
+const encoder = new TextEncoder();
+
+export async function constantTimeSecretMatch(a: string, b: string): Promise<boolean> {
+  const [ha, hb] = await Promise.all([sha256Hex(a), sha256Hex(b)]);
+  return constantTimeEqualHex(ha, hb);
+}
+
+export async function signAdminSessionToken(
+  secret: string,
+  email: string,
+  ttlSeconds = 12 * 3600
+): Promise<string> {
+  const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
+  const payloadB64 = toBase64Url(encoder.encode(JSON.stringify({ email: email.toLowerCase(), exp })));
+  const key = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const sig = await crypto.subtle.sign("HMAC", key, encoder.encode(payloadB64));
+  return `${payloadB64}.${toBase64Url(new Uint8Array(sig))}`;
+}
+
+export async function verifyAdminSessionToken(
+  secret: string,
+  token: string | undefined
+): Promise<{ email: string } | null> {
+  if (!secret || !token) return null;
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [payloadB64, sigB64] = parts as [string, string];
+
+  const key = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["verify"]
+  );
+
+  let sigBytes: Uint8Array<ArrayBuffer>;
+  try {
+    sigBytes = fromBase64Url(sigB64);
+  } catch {
+    return null;
+  }
+
+  const valid = await crypto.subtle.verify("HMAC", key, sigBytes, encoder.encode(payloadB64));
+  if (!valid) return null;
+
+  try {
+    const payload = JSON.parse(new TextDecoder().decode(fromBase64Url(payloadB64))) as {
+      email?: string;
+      exp?: number;
+    };
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!payload.email || !payload.exp || payload.exp <= nowSec) return null;
+    return { email: payload.email.toLowerCase() };
+  } catch {
+    return null;
+  }
+}
 
 interface JwkKey extends JsonWebKey {
   kid?: string;
@@ -41,17 +106,6 @@ export async function verifyCloudflareAccessJwt(
   jwt: string | undefined,
   env: Env
 ): Promise<AccessClaims | null> {
-  // Local development convenience only when Access is not configured
-  if (env.ENVIRONMENT === "development" && !env.ACCESS_TEAM_DOMAIN && !env.ACCESS_AUDIENCE) {
-    return {
-      email: "dev-operator@example.com",
-      sub: "dev-operator",
-      aud: ["dev"],
-      iss: "local-dev",
-      exp: Math.floor(Date.now() / 1000) + 3600,
-    };
-  }
-
   if (!jwt || !env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUDIENCE) {
     return null;
   }

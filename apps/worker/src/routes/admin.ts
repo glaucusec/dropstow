@@ -1,6 +1,7 @@
 import { Hono } from "hono";
-import { getCookie } from "hono/cookie";
+import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import {
+  AdminLoginSchema,
   EmailTemplateSchema,
   ErrorCode,
   ExtendEntitlementSchema,
@@ -8,7 +9,12 @@ import {
   RevokeEntitlementSchema,
   TenantPolicySchema,
 } from "@dropstow/contracts";
-import { verifyCloudflareAccessJwt } from "../security/access.js";
+import {
+  constantTimeSecretMatch,
+  signAdminSessionToken,
+  verifyAdminSessionToken,
+  verifyCloudflareAccessJwt,
+} from "../security/access.js";
 import { encryptText, randomToken, sha256Hex } from "../security/crypto.js";
 import type { AppVariables, Env } from "../types.js";
 
@@ -16,15 +22,112 @@ import { catalogRoutes } from "./catalog.js";
 
 export const adminRoutes = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 
-// Cloudflare Access JWT + Tenant Membership middleware
+const ADMIN_COOKIE_NAME = "dropstow_admin_session";
+
+function getAdminSessionSecret(env: Env): string {
+  return env.ADMIN_SESSION_SECRET ?? env.TOKEN_ENCRYPTION_KEY ?? "dev-admin-session-secret";
+}
+
+async function checkAdminLoginRateLimit(db: D1Database, ip: string): Promise<boolean> {
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const windowExpiresAt = new Date(now.getTime() + 600 * 1000).toISOString();
+  const key = `admin_login:${ip}`;
+
+  await db
+    .prepare(
+      `INSERT INTO rate_limits (key, count, window_expires_at) VALUES (?, 1, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         count = CASE WHEN rate_limits.window_expires_at <= ? THEN 1 ELSE rate_limits.count + 1 END,
+         window_expires_at = CASE WHEN rate_limits.window_expires_at <= ? THEN ? ELSE rate_limits.window_expires_at END`
+    )
+    .bind(key, windowExpiresAt, nowIso, nowIso, windowExpiresAt)
+    .run();
+
+  const row = await db.prepare("SELECT count FROM rate_limits WHERE key = ?").bind(key).first<{ count: number }>();
+  return (row?.count ?? 0) <= 10;
+}
+
+adminRoutes.post("/login", async (c) => {
+  if (c.req.header("x-requested-with") !== "fetch") {
+    return c.json(
+      { error: { code: ErrorCode.FORBIDDEN, message: "Missing CSRF header", correlationId: c.var.correlationId } },
+      403
+    );
+  }
+
+  const clientIp = c.req.header("cf-connecting-ip") ?? "local";
+  const allowed = await checkAdminLoginRateLimit(c.env.DB, clientIp);
+  if (!allowed) {
+    return c.json(
+      { error: { code: ErrorCode.RATE_LIMITED, message: "Too many login attempts. Try again later.", correlationId: c.var.correlationId } },
+      429
+    );
+  }
+
+  if (!c.env.ADMIN_EMAIL || !c.env.ADMIN_PASSWORD) {
+    return c.json(
+      { error: { code: ErrorCode.SERVICE_UNAVAILABLE, message: "Admin credentials are not configured", correlationId: c.var.correlationId } },
+      503
+    );
+  }
+
+  const body = await c.req.json().catch(() => null);
+  const parsed = AdminLoginSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: { code: ErrorCode.BAD_REQUEST, message: "Valid email and password are required", correlationId: c.var.correlationId } },
+      400
+    );
+  }
+
+  const emailMatch = await constantTimeSecretMatch(
+    parsed.data.email.trim().toLowerCase(),
+    c.env.ADMIN_EMAIL.trim().toLowerCase()
+  );
+  const passwordMatch = await constantTimeSecretMatch(parsed.data.password, c.env.ADMIN_PASSWORD);
+
+  if (!emailMatch || !passwordMatch) {
+    return c.json(
+      { error: { code: ErrorCode.UNAUTHORIZED, message: "Invalid email or password", correlationId: c.var.correlationId } },
+      401
+    );
+  }
+
+  const adminEmail = c.env.ADMIN_EMAIL.trim().toLowerCase();
+  const ttlSeconds = 12 * 3600;
+  const token = await signAdminSessionToken(getAdminSessionSecret(c.env), adminEmail, ttlSeconds);
+
+  setCookie(c, ADMIN_COOKIE_NAME, token, {
+    httpOnly: true,
+    secure: c.env.PUBLIC_BASE_URL.startsWith("https://"),
+    sameSite: "Lax",
+    path: "/",
+    maxAge: ttlSeconds,
+  });
+
+  return c.json({ ok: true, email: adminEmail });
+});
+
+adminRoutes.post("/logout", (c) => {
+  deleteCookie(c, ADMIN_COOKIE_NAME, { path: "/" });
+  return c.json({ ok: true });
+});
+
+// Admin Session Cookie or Cloudflare Access JWT + Tenant Membership middleware
 adminRoutes.use("*", async (c, next) => {
+  const sessionCookie = getCookie(c, ADMIN_COOKIE_NAME);
+  const sessionClaims = await verifyAdminSessionToken(getAdminSessionSecret(c.env), sessionCookie);
+
   const jwt =
     c.req.header("cf-access-jwt-assertion") ?? getCookie(c, "CF_Authorization");
-  const claims = await verifyCloudflareAccessJwt(jwt, c.env);
+  const accessClaims = sessionClaims ? null : await verifyCloudflareAccessJwt(jwt, c.env);
 
-  if (!claims) {
+  const verifiedEmail = sessionClaims?.email ?? accessClaims?.email;
+
+  if (!verifiedEmail) {
     return c.json(
-      { error: { code: ErrorCode.UNAUTHORIZED, message: "Cloudflare Access authentication required", correlationId: c.var.correlationId } },
+      { error: { code: ErrorCode.UNAUTHORIZED, message: "Authentication required", correlationId: c.var.correlationId } },
       401
     );
   }
@@ -34,15 +137,31 @@ adminRoutes.use("*", async (c, next) => {
     ? await c.env.DB.prepare(
         "SELECT tenant_id, role FROM memberships WHERE verified_identity = ? AND tenant_id = ?"
       )
-        .bind(claims.email, requestedTenantId)
+        .bind(verifiedEmail, requestedTenantId)
         .first<{ tenant_id: string; role: "owner" | "operator" | "viewer" }>()
     : await c.env.DB.prepare(
         "SELECT tenant_id, role FROM memberships WHERE verified_identity = ? ORDER BY created_at ASC LIMIT 1"
       )
-        .bind(claims.email)
+        .bind(verifiedEmail)
         .first<{ tenant_id: string; role: "owner" | "operator" | "viewer" }>();
 
-  if (!membership) {
+  // If using single static ADMIN_EMAIL without an explicit membership row, grant owner on the first active tenant (unless x-tenant-id was explicitly requested)
+  let resolvedMembership = membership;
+  if (
+    !resolvedMembership &&
+    !requestedTenantId &&
+    c.env.ADMIN_EMAIL &&
+    verifiedEmail === c.env.ADMIN_EMAIL.trim().toLowerCase()
+  ) {
+    const defaultTenant = await c.env.DB.prepare(
+      "SELECT id FROM tenants WHERE state = 'active' ORDER BY created_at ASC LIMIT 1"
+    ).first<{ id: string }>();
+    if (defaultTenant) {
+      resolvedMembership = { tenant_id: defaultTenant.id, role: "owner" };
+    }
+  }
+
+  if (!resolvedMembership) {
     return c.json(
       { error: { code: ErrorCode.FORBIDDEN, message: "No tenant membership found", correlationId: c.var.correlationId } },
       403
@@ -57,7 +176,7 @@ adminRoutes.use("*", async (c, next) => {
         403
       );
     }
-    if (membership.role === "viewer") {
+    if (resolvedMembership.role === "viewer") {
       return c.json(
         { error: { code: ErrorCode.FORBIDDEN, message: "Operator role required", correlationId: c.var.correlationId } },
         403
@@ -65,9 +184,9 @@ adminRoutes.use("*", async (c, next) => {
     }
   }
 
-  c.set("adminIdentity", claims.email);
-  c.set("tenantId", membership.tenant_id);
-  c.set("tenantRole", membership.role);
+  c.set("adminIdentity", verifiedEmail);
+  c.set("tenantId", resolvedMembership.tenant_id);
+  c.set("tenantRole", resolvedMembership.role);
   await next();
 });
 
