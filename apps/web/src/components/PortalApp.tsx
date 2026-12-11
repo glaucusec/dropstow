@@ -1,10 +1,12 @@
+import { Typography } from "@/components/ui/typography";
 import * as React from "react";
 import { formatBytes } from "@revsoliq/contracts";
 import { Download, ExternalLink, Lock, Mail, RefreshCw, ShieldCheck, AlertCircle } from "lucide-react";
-import { Alert } from "@/components/ui/alert";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Field, Form, invalidField } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 
 interface LandingData {
@@ -49,7 +51,7 @@ function getTokenFromLocation(): string {
   if (typeof window === "undefined") return "";
   const pathParts = window.location.pathname.split("/").filter(Boolean);
   if (pathParts[0] === "access" && pathParts[1]) {
-    return decodeURIComponent(pathParts[1]);
+    try { return decodeURIComponent(pathParts[1]); } catch { return ""; }
   }
   const params = new URLSearchParams(window.location.search);
   return params.get("token") ?? "";
@@ -63,6 +65,8 @@ export function PortalApp() {
   const [order, setOrder] = React.useState<OrderData | null>(null);
 
   const [otpSent, setOtpSent] = React.useState(false);
+  const [otpMessage, setOtpMessage] = React.useState("");
+  const [downloadPending, setDownloadPending] = React.useState<string | null>(null);
   const [otpCode, setOtpCode] = React.useState("");
   const [submitting, setSubmitting] = React.useState(false);
   const [activeUrls, setActiveUrls] = React.useState<Record<string, string>>({});
@@ -81,17 +85,12 @@ export function PortalApp() {
     async function init() {
       setLoading(true);
       setError(null);
-      if (!token) {
-        // Check if user already has an active session cookie
-        const ok = await loadOrder();
-        if (!ok) {
-          setError("No access token found in this URL.");
-        }
-        setLoading(false);
-        return;
-      }
-
       try {
+        if (!token) {
+          if (!await loadOrder()) setError("Open the download link from your order email to continue.");
+          return;
+        }
+
         const res = await fetch(`/portal/landing?token=${encodeURIComponent(token)}`);
         const data = await res.json();
         if (!res.ok) {
@@ -115,6 +114,7 @@ export function PortalApp() {
   async function handleRequestOtp() {
     setSubmitting(true);
     setError(null);
+    setOtpMessage("");
     try {
       const res = await fetch("/portal/otp/request", {
         method: "POST",
@@ -126,6 +126,8 @@ export function PortalApp() {
         setError(data?.error?.message ?? "Could not send verification code.");
       } else {
         setOtpSent(true);
+        setOtpCode("");
+        setOtpMessage(`Code sent to ${landing?.maskedEmail}. Check your inbox.`);
       }
     } catch {
       setError("Network error requesting code.");
@@ -134,100 +136,81 @@ export function PortalApp() {
     }
   }
 
-  async function handleVerifyOtp(e: React.FormEvent) {
-    e.preventDefault();
-    setSubmitting(true);
+  async function handleVerifyOtp() {
+    setError(null);
+    const res = await fetch("/portal/otp/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ locator: token, code: otpCode.trim() }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      invalidField("code", data?.error?.message ?? "That code could not be verified.");
+    }
+    if (!await loadOrder()) setError("Your order could not be loaded. Refresh the page to try again.");
+  }
+
+  async function requestDownload(assetId: string, sessionId?: string) {
+    if (downloadPending) return;
+    setDownloadPending(assetId);
     setError(null);
     try {
-      const res = await fetch("/portal/otp/verify", {
+      const path = sessionId
+        ? `/portal/download-sessions/${encodeURIComponent(sessionId)}/renew`
+        : `/portal/assets/${encodeURIComponent(assetId)}/download-sessions`;
+      const res = await fetch(path, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ locator: token, code: otpCode.trim() }),
+        headers: { "Content-Type": "application/json", "X-Requested-With": "fetch" },
+        body: sessionId ? undefined : JSON.stringify({ idempotencyKey: crypto.randomUUID() }),
       });
       const data = await res.json();
-      if (!res.ok) {
-        setError(data?.error?.message ?? "Invalid verification code.");
-      } else {
-        await loadOrder();
-      }
-    } catch {
-      setError("Network error verifying code.");
+      if (!res.ok) throw new Error(data?.error?.message ?? "Could not prepare the download.");
+      setActiveUrls((prev) => ({ ...prev, [assetId]: data.signedUrl }));
+      window.open(data.signedUrl, "_blank", "noopener,noreferrer");
+      if (!sessionId) await loadOrder();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Could not prepare the download.");
     } finally {
-      setSubmitting(false);
+      setDownloadPending(null);
     }
-  }
-
-  async function handleStartDownload(assetId: string) {
-    setError(null);
-    const idempotencyKey = crypto.randomUUID();
-    const res = await fetch(`/portal/assets/${encodeURIComponent(assetId)}/download-sessions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Requested-With": "fetch",
-      },
-      body: JSON.stringify({ idempotencyKey }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setError(data?.error?.message ?? "Could not authorize download.");
-      return;
-    }
-    setActiveUrls((prev) => ({ ...prev, [assetId]: data.signedUrl }));
-    await loadOrder();
-    window.open(data.signedUrl, "_blank", "noopener,noreferrer");
-  }
-
-  async function handleRenewSession(sessionId: string, assetId: string) {
-    setError(null);
-    const res = await fetch(`/portal/download-sessions/${encodeURIComponent(sessionId)}/renew`, {
-      method: "POST",
-      headers: { "X-Requested-With": "fetch" },
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setError(data?.error?.message ?? "Could not renew download URL.");
-      return;
-    }
-    setActiveUrls((prev) => ({ ...prev, [assetId]: data.signedUrl }));
-    window.open(data.signedUrl, "_blank", "noopener,noreferrer");
   }
 
   if (loading) {
     return (
-      <div className="mx-auto max-w-2xl px-4 py-16">
+      <main className="mx-auto max-w-2xl px-4 py-16">
         <Card>
-          <CardContent className="py-12 text-center text-sm text-muted-foreground">
+          <CardContent role="status" className="py-12 text-center text-sm text-muted-foreground">
             Loading your download portal...
           </CardContent>
         </Card>
-      </div>
+      </main>
     );
   }
 
   if (order) {
     return (
-      <div className="mx-auto max-w-3xl px-4 py-12 space-y-6">
+      <main className="mx-auto max-w-3xl px-4 py-12 space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+            <p className="text-sm font-medium text-muted-foreground">
               {order.brandName}
             </p>
-            <h1 className="text-2xl font-bold tracking-tight">Order {order.orderNumber}</h1>
+            <Typography as="h1" variant="page">Order {order.orderNumber}</Typography>
           </div>
           <Badge variant="success" className="gap-1.5 py-1 px-3">
-            <ShieldCheck className="h-3.5 w-3.5" /> Verified Access
+            <ShieldCheck className="h-3.5 w-3.5" /> Email verified
           </Badge>
         </div>
 
         {error && (
           <Alert variant="destructive" className="flex items-center gap-2">
             <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>{error}</span>
+            <AlertDescription>{error}</AlertDescription>
           </Alert>
         )}
 
         <div className="space-y-4">
+          {!order.items.length && <Card><CardContent className="pt-5">There are no downloads for this order.</CardContent></Card>}
           {order.items.map((item) => {
             const isRevoked = item.entitlementState !== "active";
             const isExpired = new Date(item.expiresAt).getTime() <= Date.now();
@@ -266,17 +249,19 @@ export function PortalApp() {
                     <div className="flex flex-wrap items-center gap-3">
                       {item.activeSession ? (
                         <Button
-                          onClick={() => handleRenewSession(item.activeSession!.id, item.assetId)}
+                          onClick={() => requestDownload(item.assetId, item.activeSession!.id)}
+                          disabled={downloadPending !== null}
                           variant="default"
                         >
                           <RefreshCw className="h-4 w-4" />
-                          Resume / Refresh Download (Session #{item.activeSession.attemptNumber})
+                          Resume download
                         </Button>
                       ) : null}
 
                       {(item.remainingSessions === null || item.remainingSessions > 0) && (
                         <Button
-                          onClick={() => handleStartDownload(item.assetId)}
+                          onClick={() => requestDownload(item.assetId)}
+                          disabled={downloadPending !== null}
                           variant={item.activeSession ? "outline" : "default"}
                         >
                           {item.assetKind === "external_url" ? (
@@ -287,8 +272,8 @@ export function PortalApp() {
                           {item.assetKind === "external_url"
                             ? "Open External Link"
                             : item.activeSession
-                              ? "Start New Session"
-                              : "Download File"}
+                              ? "Start new session"
+                              : "Download file"}
                         </Button>
                       )}
 
@@ -300,12 +285,10 @@ export function PortalApp() {
                     </div>
                   )}
 
+                  {downloadPending === item.assetId && <p role="status" className="text-sm text-muted-foreground">Preparing download…</p>}
                   {directUrl && (
                     <p className="text-xs text-muted-foreground">
-                      Download started. If your browser did not start automatically,{" "}
-                      <a href={directUrl} className="underline text-foreground font-medium">
-                        click here for your signed link
-                      </a>
+                      <Button asChild variant="link" className="h-auto p-0"><a href={directUrl}>Open your download link</a></Button>
                       .
                     </p>
                   )}
@@ -325,68 +308,63 @@ export function PortalApp() {
             </p>
             <p>
               Need help? Contact{" "}
-              <a href={`mailto:${order.supportEmail}`} className="underline text-foreground">
-                {order.supportEmail}
-              </a>
+              <Button asChild variant="link" className="h-auto whitespace-normal p-0"><a href={`mailto:${order.supportEmail}`}>{order.supportEmail}</a></Button>
               .
             </p>
           </CardContent>
         </Card>
-      </div>
+      </main>
     );
   }
 
   return (
-    <div className="mx-auto max-w-md px-4 py-16">
+    <main className="mx-auto max-w-md px-4 py-16">
       <Card>
         <CardHeader>
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             <Lock className="h-3.5 w-3.5" />
             <span>{landing?.brandName ?? "Digital Delivery"}</span>
           </div>
-          <CardTitle className="text-xl mt-1">
-            {landing ? `Verify order ${landing.orderNumber}` : "Access Unavailable"}
-          </CardTitle>
+          <Typography as="h1" variant="page" className="mt-1">
+            {landing ? `Verify order ${landing.orderNumber}` : "Download link unavailable"}
+          </Typography>
           <CardDescription>
             {landing
-              ? `We'll send a 6-digit verification code to ${landing.maskedEmail} before issuing your download links.`
+              ? otpSent ? "Check your email to continue." : `Send a verification code to ${landing.maskedEmail} to access your files.`
               : "This download portal link could not be verified."}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           {error && (
             <Alert variant="destructive" className="text-xs">
-              {error}
+              <AlertDescription>{error}</AlertDescription>
             </Alert>
           )}
 
           {landing && !otpSent && (
             <Button className="w-full" onClick={handleRequestOtp} disabled={submitting}>
               <Mail className="h-4 w-4" />
-              {submitting ? "Sending code..." : "Send Verification Code"}
+              {submitting ? "Sending code..." : "Send verification code"}
             </Button>
           )}
 
           {landing && otpSent && (
-            <form onSubmit={handleVerifyOtp} className="space-y-3">
-              <div>
-                <label className="text-xs font-medium text-muted-foreground block mb-1.5">
-                  6-digit verification code
-                </label>
+            <Form onSave={handleVerifyOtp} className="space-y-4">
+              <p role="status" className="text-sm text-muted-foreground">{otpMessage}</p>
+              <Field name="code" label="Verification code" hint="Enter the six digits from your email.">
                 <Input
                   type="text"
                   inputMode="numeric"
                   pattern="\d{6}"
-                  maxLength={6}
-                  placeholder="123456"
+                  autoComplete="one-time-code"
                   value={otpCode}
-                  onChange={(e) => setOtpCode(e.target.value)}
+                  onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
                   className="text-center text-lg tracking-[0.3em] font-mono"
                   required
                 />
-              </div>
-              <Button type="submit" className="w-full" disabled={submitting || otpCode.length !== 6}>
-                {submitting ? "Verifying..." : "Verify & View Downloads"}
+              </Field>
+              <Button type="submit" className="w-full" disabled={submitting}>
+                Verify and view downloads
               </Button>
               <Button
                 type="button"
@@ -398,10 +376,10 @@ export function PortalApp() {
               >
                 Resend code
               </Button>
-            </form>
+            </Form>
           )}
         </CardContent>
       </Card>
-    </div>
+    </main>
   );
 }
