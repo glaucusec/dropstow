@@ -9,7 +9,7 @@ import {
   useOrder,
 } from "@shopify/ui-extensions-react/checkout";
 
-const API_BASE = "https://downloads.60frames.store";
+const API_BASE = "https://downloads.example.com";
 
 function DigitalDownloadBlock() {
   const { sessionToken } = useApi();

@@ -44,7 +44,7 @@ export async function verifyCloudflareAccessJwt(
   // Local development convenience only when Access is not configured
   if (env.ENVIRONMENT === "development" && !env.ACCESS_TEAM_DOMAIN && !env.ACCESS_AUDIENCE) {
     return {
-      email: "dev-operator@60frames.store",
+      email: "dev-operator@example.com",
       sub: "dev-operator",
       aud: ["dev"],
       iss: "local-dev",

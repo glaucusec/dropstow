@@ -25,14 +25,14 @@ describe("integration: HTTP webhooks, OTP portal flow & tenant isolation", () =>
     db.sqlite
       .prepare(
         `INSERT INTO tenants (id, slug, name, shop_domain, state, sender_email, support_email, policy_json, created_at, updated_at)
-         VALUES ('t-1', '60frames', '60Frames', '60frames.myshopify.com', 'active', 'dl@60frames.store', 'sup@60frames.store', ?, ?, ?)`
+         VALUES ('t-1', 'demo-store', 'Demo Studio', 'demo-store.myshopify.com', 'active', 'dl@example.com', 'sup@example.com', ?, ?, ?)`
       )
       .run(JSON.stringify(DEFAULT_TENANT_POLICY), now, now);
 
     db.sqlite
       .prepare(
         `INSERT INTO webhook_endpoints (id, tenant_id, endpoint_id, secret_ref, allowed_topics, enabled, created_at)
-         VALUES ('we-1', 't-1', '60frames-pilot-v1', 'SHOPIFY_WEBHOOK_SECRET_60FRAMES', '["orders/paid"]', 1, ?)`
+         VALUES ('we-1', 't-1', 'demo-webhook-v1', 'SHOPIFY_WEBHOOK_SECRET_DEFAULT', '["orders/paid"]', 1, ?)`
       )
       .run(now);
 
@@ -47,12 +47,12 @@ describe("integration: HTTP webhooks, OTP portal flow & tenant isolation", () =>
 
     // 1. Invalid HMAC -> 401
     const badRes = await worker.fetch(
-      new Request("https://api.example.com/webhooks/shopify/60frames-pilot-v1", {
+      new Request("https://api.example.com/webhooks/shopify/demo-webhook-v1", {
         method: "POST",
         headers: {
           "X-Shopify-Hmac-Sha256": "invalid",
           "X-Shopify-Topic": "orders/paid",
-          "X-Shopify-Shop-Domain": "60frames.myshopify.com",
+          "X-Shopify-Shop-Domain": "demo-store.myshopify.com",
         },
         body: payload,
       }),
@@ -61,9 +61,9 @@ describe("integration: HTTP webhooks, OTP portal flow & tenant isolation", () =>
     expect(badRes.status).toBe(401);
 
     // 2. Shop mismatch -> 403
-    const validHmac = await signShopifyWebhook(env.SHOPIFY_WEBHOOK_SECRET_60FRAMES!, payload);
+    const validHmac = await signShopifyWebhook(env.SHOPIFY_WEBHOOK_SECRET_DEFAULT!, payload);
     const wrongShopRes = await worker.fetch(
-      new Request("https://api.example.com/webhooks/shopify/60frames-pilot-v1", {
+      new Request("https://api.example.com/webhooks/shopify/demo-webhook-v1", {
         method: "POST",
         headers: {
           "X-Shopify-Hmac-Sha256": validHmac,
@@ -78,12 +78,12 @@ describe("integration: HTTP webhooks, OTP portal flow & tenant isolation", () =>
 
     // 3. Valid webhook -> 200 & queued
     const okRes = await worker.fetch(
-      new Request("https://api.example.com/webhooks/shopify/60frames-pilot-v1", {
+      new Request("https://api.example.com/webhooks/shopify/demo-webhook-v1", {
         method: "POST",
         headers: {
           "X-Shopify-Hmac-Sha256": validHmac,
           "X-Shopify-Topic": "orders/paid",
-          "X-Shopify-Shop-Domain": "60frames.myshopify.com",
+          "X-Shopify-Shop-Domain": "demo-store.myshopify.com",
           "X-Shopify-Event-Id": "evt-5001",
         },
         body: payload,
@@ -141,7 +141,7 @@ describe("integration: HTTP webhooks, OTP portal flow & tenant isolation", () =>
     db.sqlite
       .prepare(
         `INSERT INTO memberships (id, tenant_id, verified_identity, role, created_at)
-         VALUES ('mem-b', 't-b', 'dev-operator@60frames.store', 'owner', ?)`
+         VALUES ('mem-b', 't-b', 'dev-operator@example.com', 'owner', ?)`
       )
       .run(nowIso);
 

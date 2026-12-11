@@ -109,8 +109,8 @@
       "name": "revsoliq-digital-delivery-prod",
       "vars": {
         "ENVIRONMENT": "production",
-        "PUBLIC_BASE_URL": "https://downloads.60frames.store",
-        "ADMIN_ORIGIN": "https://admin.revsoliq.example",
+        "PUBLIC_BASE_URL": "https://downloads.example.com",
+        "ADMIN_ORIGIN": "https://admin.example.com",
         "DELIVERY_ENABLED": "false",
         "R2_BUCKET_NAME": "revsoliq-assets-prod",
         "SHOPIFY_SCOPES": "read_products,read_orders"

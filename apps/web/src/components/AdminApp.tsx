@@ -979,7 +979,7 @@ export function AdminApp() {
                 <div>
                   <label className="text-xs font-medium block mb-1">Product / Pack Title</label>
                   <Input
-                    placeholder="60Frames Master Pack (18 GB)"
+                    placeholder="Demo Master Pack (18 GB)"
                     value={productTitle}
                     onChange={(e) => setProductTitle(e.target.value)}
                     required

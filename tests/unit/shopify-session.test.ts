@@ -37,8 +37,8 @@ describe("Shopify Checkout & App Bridge session verification", () => {
 
     const validJwt = await signJwt(
       {
-        iss: "https://60frames.myshopify.com/admin",
-        dest: "https://60frames.myshopify.com",
+        iss: "https://demo-store.myshopify.com/admin",
+        dest: "https://demo-store.myshopify.com",
         aud: apiKey,
         sub: "42",
         exp: now + 300,
@@ -49,7 +49,7 @@ describe("Shopify Checkout & App Bridge session verification", () => {
 
     const claims = await verifyShopifySessionToken(validJwt, apiKey, apiSecret);
     expect(claims).not.toBeNull();
-    expect(claims!.shopDomain).toBe("60frames.myshopify.com");
+    expect(claims!.shopDomain).toBe("demo-store.myshopify.com");
 
     // Wrong secret
     expect(await verifyShopifySessionToken(validJwt, apiKey, "wrong_secret")).toBeNull();
@@ -57,8 +57,8 @@ describe("Shopify Checkout & App Bridge session verification", () => {
     // Expired
     const expiredJwt = await signJwt(
       {
-        iss: "https://60frames.myshopify.com/admin",
-        dest: "https://60frames.myshopify.com",
+        iss: "https://demo-store.myshopify.com/admin",
+        dest: "https://demo-store.myshopify.com",
         aud: apiKey,
         sub: "42",
         exp: now - 10,

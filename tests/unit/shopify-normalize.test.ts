@@ -8,7 +8,7 @@ import {
 
 describe("integrations/shopify", () => {
   it("preserves large >53-bit numeric Shopify IDs as exact strings", () => {
-    const raw = `{"id": 9007199254740993123, "name": "#1042", "email": "TEST@Example.com", "currency": "usd", "financial_status": "paid", "line_items": [{"id": 9007199254740999999, "variant_id": 44819203847123456, "product_id": 88192038471234567, "title": "60Frames Pack", "quantity": 1, "price": "49.99"}]}`;
+    const raw = `{"id": 9007199254740993123, "name": "#1042", "email": "TEST@Example.com", "currency": "usd", "financial_status": "paid", "line_items": [{"id": 9007199254740999999, "variant_id": 44819203847123456, "product_id": 88192038471234567, "title": "Demo Pack", "quantity": 1, "price": "49.99"}]}`;
     const parsed = parseShopifyJsonLossless(raw);
     const order = normalizePaidOrderPayload(parsed);
 

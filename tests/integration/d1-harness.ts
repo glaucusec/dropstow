@@ -86,7 +86,7 @@ export function createTestEnv(overrides: Partial<Env> = {}): {
 
   const env: Env = {
     ENVIRONMENT: "development",
-    PUBLIC_BASE_URL: "https://downloads.60frames.store",
+    PUBLIC_BASE_URL: "https://downloads.example.com",
     ADMIN_ORIGIN: "https://admin.revsoliq.example",
     DELIVERY_ENABLED: "false",
     DB: db as unknown as D1Database,
@@ -106,7 +106,7 @@ export function createTestEnv(overrides: Partial<Env> = {}): {
     R2_BUCKET_NAME: "revsoliq-assets-test",
     R2_ACCESS_KEY_ID: "AKIAIOSFODNN7EXAMPLE",
     R2_SECRET_ACCESS_KEY: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-    SHOPIFY_WEBHOOK_SECRET_60FRAMES: "shpss_60frames_test_secret",
+    SHOPIFY_WEBHOOK_SECRET_DEFAULT: "shpss_demo_test_secret",
     SHOPIFY_API_KEY: "shopify_client_123",
     SHOPIFY_API_SECRET: "shopify_secret_456",
     OTP_PEPPER: "test-otp-pepper",

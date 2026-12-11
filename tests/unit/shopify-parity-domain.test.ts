@@ -17,7 +17,7 @@ describe("Shopify Digital Downloads parity contracts & domain", () => {
   it("validates per-variant deliveryMode, accessLimit, and up to 50 assets", () => {
     const valid = CreateProductMappingSchema.safeParse({
       externalVariantId: "44819203847123",
-      title: "60Frames 18GB Pack",
+      title: "Demo 18GB Pack",
       deliveryMode: "manual",
       accessLimit: 0,
       expiryDaysOverride: 30,

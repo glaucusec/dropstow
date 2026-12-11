@@ -16,12 +16,12 @@ function seedTenantAndProduct(
   const now = new Date().toISOString();
   const tenant: TenantRow = {
     id: "tenant-1",
-    slug: "60frames",
-    name: "60Frames",
-    shop_domain: "60frames.myshopify.com",
+    slug: "demo-store",
+    name: "Demo Studio",
+    shop_domain: "demo-store.myshopify.com",
     state: "active",
-    sender_email: "downloads@60frames.store",
-    support_email: "support@60frames.store",
+    sender_email: "downloads@example.com",
+    support_email: "support@example.com",
     policy_json: JSON.stringify({ ...DEFAULT_TENANT_POLICY, maxDownloadSessionsPerAsset: 2 }),
   };
 
@@ -46,14 +46,14 @@ function seedTenantAndProduct(
   db.sqlite
     .prepare(
       `INSERT INTO assets (id, tenant_id, kind, display_name, version, object_key, bytes, state, created_at)
-       VALUES ('asset-18gb', 'tenant-1', 'r2', '60frames-master-18gb.zip', 'v1.0', 'tenants/tenant-1/assets/asset-18gb/master.zip', 19327352832, 'ready', ?)`
+       VALUES ('asset-18gb', 'tenant-1', 'r2', 'demo-master-18gb.zip', 'v1.0', 'tenants/tenant-1/assets/asset-18gb/master.zip', 19327352832, 'ready', ?)`
     )
     .run(now);
 
   db.sqlite
     .prepare(
       `INSERT INTO products (id, tenant_id, external_variant_id, title, active, delivery_mode, access_limit, created_at, updated_at)
-       VALUES ('prod-1', 'tenant-1', '44819203847123', '60Frames Master Pack', 1, ?, ?, ?, ?)`
+       VALUES ('prod-1', 'tenant-1', '44819203847123', 'Demo Master Pack', 1, ?, ?, ?, ?)`
     )
     .run(opts.deliveryMode ?? "auto", opts.accessLimit ?? null, now, now);
 
@@ -84,7 +84,7 @@ describe("integration: orders, refunds, manual release & download quota concurre
           shopifyLineId: "line-1",
           variantId: "44819203847123",
           productId: "prod-ext-1",
-          title: "60Frames Master Pack",
+          title: "Demo Master Pack",
           quantity: 1,
           priceMinor: 9900,
         },
@@ -193,7 +193,7 @@ describe("integration: orders, refunds, manual release & download quota concurre
           shopifyLineId: "line-ooo-1",
           variantId: "44819203847123",
           productId: null,
-          title: "60Frames Master Pack",
+          title: "Demo Master Pack",
           quantity: 1,
           priceMinor: 9900,
         },
@@ -224,7 +224,7 @@ describe("integration: orders, refunds, manual release & download quota concurre
           shopifyLineId: "line-m-1",
           variantId: "44819203847123",
           productId: null,
-          title: "60Frames Master Pack",
+          title: "Demo Master Pack",
           quantity: 1,
           priceMinor: 9900,
         },

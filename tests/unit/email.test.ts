@@ -4,11 +4,11 @@ import { renderDeliveryEmail, renderOtpEmail } from "../../packages/email/src/in
 describe("packages/email", () => {
   it("escapes HTML in merchant and product strings", () => {
     const email = renderDeliveryEmail({
-      brandName: "60Frames <Studio>",
+      brandName: "Demo <Studio>",
       orderNumber: "#1001",
-      portalUrl: "https://downloads.60frames.store/access/abc123",
+      portalUrl: "https://downloads.example.com/access/abc123",
       expiresAtIso: "2026-12-20T00:00:00.000Z",
-      supportEmail: "support@60frames.store",
+      supportEmail: "support@example.com",
       items: [
         {
           title: 'Cinema Pack <script>alert("xss")</script>',
@@ -19,17 +19,17 @@ describe("packages/email", () => {
 
     expect(email.html).not.toContain("<script>");
     expect(email.html).toContain("&lt;script&gt;");
-    expect(email.html).toContain("60Frames &lt;Studio&gt;");
+    expect(email.html).toContain("Demo &lt;Studio&gt;");
     expect(email.text).toContain("master_18gb.zip");
   });
 
   it("renders OTP email cleanly", () => {
     const otp = renderOtpEmail({
-      brandName: "60Frames",
+      brandName: "Demo Studio",
       orderNumber: "#1001",
       code: "482910",
       ttlMinutes: 10,
-      supportEmail: "support@60frames.store",
+      supportEmail: "support@example.com",
     });
     expect(otp.subject).toContain("482910");
     expect(otp.html).toContain("482910");
@@ -38,11 +38,11 @@ describe("packages/email", () => {
 
   it("renders custom email templates with safe variable interpolation and HTML escaping", () => {
     const email = renderDeliveryEmail({
-      brandName: "60Frames",
+      brandName: "Demo Studio",
       orderNumber: "#2048",
-      portalUrl: "https://downloads.60frames.store/access/tok123",
+      portalUrl: "https://downloads.example.com/access/tok123",
       expiresAtIso: "2026-12-20T00:00:00.000Z",
-      supportEmail: "support@60frames.store",
+      supportEmail: "support@example.com",
       items: [{ title: "Master Pack", assetNames: ["pack.zip"] }],
       customTemplate: {
         subject: "[{{shop_name}}] Ready: {{order_number}}",
@@ -52,10 +52,10 @@ describe("packages/email", () => {
       },
     });
 
-    expect(email.subject).toBe("[60Frames] Ready: #2048");
+    expect(email.subject).toBe("[Demo Studio] Ready: #2048");
     expect(email.html).not.toContain("<img");
     expect(email.html).toContain("&lt;img src=x onerror=alert(1)&gt;");
-    expect(email.html).toContain("Order #2048 is ready.<br>Support: support@60frames.store");
+    expect(email.html).toContain("Order #2048 is ready.<br>Support: support@example.com");
     expect(email.html).toContain("Get Files Now");
     expect(email.text).toContain("Order #2048 is ready.");
   });

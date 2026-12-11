@@ -1,6 +1,6 @@
 # Dropcrate
 
-Cloudflare-native large-asset digital delivery for Shopify merchants (Pilot: **60Frames**), built with **pnpm**, **Astro**, **Tailwind CSS**, **shadcn/ui**, **Hono**, **D1**, **Private R2**, and **Cloudflare Queues**.
+Cloudflare-native large-asset digital delivery for Shopify merchants, built with **pnpm**, **Astro**, **Tailwind CSS**, **shadcn/ui**, **Hono**, **D1**, **Private R2**, and **Cloudflare Queues**.
 
 Supports both:
 1. **Phase 1 Pilot (Merchant-configured Shopify Webhooks)**: Immediate deployment without waiting for Shopify App Store approval (`POST /webhooks/shopify/:endpointId`).
@@ -25,7 +25,7 @@ shopify.app.toml      Shopify CLI / App Store distribution config
 ```bash
 pnpm install
 pnpm db:migrate:local
-pnpm exec wrangler d1 execute DB --local --file=ops/seed/60frames-dev.sql
+pnpm exec wrangler d1 execute DB --local --file=ops/seed/demo-dev.sql
 
 # Terminal 1: Cloudflare Worker API + D1 + R2 + Queues
 pnpm dev:worker
@@ -49,7 +49,7 @@ pnpm build
 3. Apply migrations and set secrets:
    ```bash
    pnpm db:migrate:staging
-   pnpm exec wrangler secret put SHOPIFY_WEBHOOK_SECRET_60FRAMES --env staging
+   pnpm exec wrangler secret put SHOPIFY_WEBHOOK_SECRET_DEFAULT --env staging
    pnpm exec wrangler secret put RESEND_API_KEY --env staging
    pnpm exec wrangler secret put RESEND_WEBHOOK_SECRET --env staging
    pnpm exec wrangler secret put R2_ACCESS_KEY_ID --env staging

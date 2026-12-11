@@ -23,7 +23,7 @@ export interface Env {
   R2_SECRET_ACCESS_KEY?: string;
 
   // Shopify
-  SHOPIFY_WEBHOOK_SECRET_60FRAMES?: string;
+  SHOPIFY_WEBHOOK_SECRET_DEFAULT?: string;
   SHOPIFY_API_KEY?: string;
   SHOPIFY_API_SECRET?: string;
   SHOPIFY_SCOPES?: string;

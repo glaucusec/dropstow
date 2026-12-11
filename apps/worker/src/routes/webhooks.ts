@@ -15,8 +15,8 @@ const MAX_WEBHOOK_BYTES = 2 * 1024 * 1024; // 2 MiB
 export const webhooksRoutes = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 
 function resolveWebhookSecret(env: Env, secretRef: string): string | undefined {
-  if (secretRef === "SHOPIFY_WEBHOOK_SECRET_60FRAMES") {
-    return env.SHOPIFY_WEBHOOK_SECRET_60FRAMES;
+  if (secretRef === "SHOPIFY_WEBHOOK_SECRET_DEFAULT") {
+    return env.SHOPIFY_WEBHOOK_SECRET_DEFAULT;
   }
   if (secretRef === "SHOPIFY_API_SECRET") {
     return env.SHOPIFY_API_SECRET;

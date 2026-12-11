@@ -3,19 +3,19 @@
 
 client_id = "REPLACE_WITH_SHOPIFY_CLIENT_ID"
 name = "RevSoliq Digital Delivery"
-application_url = "https://downloads.60frames.store/app"
+application_url = "https://downloads.example.com/app"
 embedded = true
 
 [build]
 automatically_update_urls_on_dev = true
-dev_store_url = "60frames-dev.myshopify.com"
+dev_store_url = "demo-store.myshopify.com"
 
 [access_scopes]
 scopes = "read_products,read_orders"
 
 [auth]
 redirect_urls = [
-  "https://downloads.60frames.store/shopify/auth/callback",
+  "https://downloads.example.com/shopify/auth/callback",
   "http://localhost:8787/shopify/auth/callback"
 ]
 
