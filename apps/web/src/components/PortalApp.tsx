@@ -1,6 +1,6 @@
 import * as React from "react";
 import { formatBytes } from "@revsoliq/contracts";
-import { Download, Lock, Mail, RefreshCw, ShieldCheck, AlertCircle } from "lucide-react";
+import { Download, ExternalLink, Lock, Mail, RefreshCw, ShieldCheck, AlertCircle } from "lucide-react";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -23,12 +23,13 @@ interface PortalItem {
   expiresAt: string;
   lineTitle: string;
   assetId: string;
+  assetKind?: string;
   assetName: string;
   assetVersion: string;
   assetBytes: number;
   usedSessions: number;
-  maxSessions: number;
-  remainingSessions: number;
+  maxSessions: number | null;
+  remainingSessions: number | null;
   activeSession: {
     id: string;
     expiresAt: string;
@@ -247,6 +248,8 @@ export function PortalApp() {
                       <Badge variant="destructive">Revoked</Badge>
                     ) : isExpired ? (
                       <Badge variant="warning">Expired</Badge>
+                    ) : item.maxSessions === null ? (
+                      <Badge variant="secondary">Unlimited access</Badge>
                     ) : (
                       <Badge variant="secondary">
                         {item.remainingSessions} of {item.maxSessions} sessions left
@@ -271,13 +274,21 @@ export function PortalApp() {
                         </Button>
                       ) : null}
 
-                      {item.remainingSessions > 0 && (
+                      {(item.remainingSessions === null || item.remainingSessions > 0) && (
                         <Button
                           onClick={() => handleStartDownload(item.assetId)}
                           variant={item.activeSession ? "outline" : "default"}
                         >
-                          <Download className="h-4 w-4" />
-                          {item.activeSession ? "Start New Session" : "Download File"}
+                          {item.assetKind === "external_url" ? (
+                            <ExternalLink className="h-4 w-4" />
+                          ) : (
+                            <Download className="h-4 w-4" />
+                          )}
+                          {item.assetKind === "external_url"
+                            ? "Open External Link"
+                            : item.activeSession
+                              ? "Start New Session"
+                              : "Download File"}
                         </Button>
                       )}
 

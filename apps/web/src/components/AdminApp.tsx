@@ -4,6 +4,8 @@ import {
   AlertTriangle,
   CheckCircle2,
   HardDrive,
+  Link2,
+  Mail,
   Package,
   RefreshCw,
   Send,
@@ -24,7 +26,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 
-type TabKey = "overview" | "orders" | "products" | "assets" | "onboarding";
+type TabKey = "overview" | "orders" | "products" | "assets" | "settings" | "onboarding";
 
 interface AdminMe {
   identity: string;
@@ -96,8 +98,10 @@ interface OrderDetail {
 
 interface AssetRow {
   id: string;
+  kind?: string;
   display_name: string;
   version: string;
+  external_url?: string | null;
   bytes: number;
   state: string;
   created_at: string;
@@ -109,6 +113,15 @@ interface ProductRow {
   external_product_id: string | null;
   title: string;
   active: number;
+  delivery_mode?: "auto" | "manual";
+  access_limit?: number | null;
+}
+
+interface EmailTemplateState {
+  subject: string;
+  heading: string;
+  bodyText: string;
+  buttonText: string;
 }
 
 export function AdminApp() {
@@ -123,10 +136,26 @@ export function AdminApp() {
   const [error, setError] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
 
-  // Product form
+  // Product form (Shopify Digital Downloads parity)
   const [variantId, setVariantId] = React.useState("");
   const [productTitle, setProductTitle] = React.useState("");
-  const [selectedAssetId, setSelectedAssetId] = React.useState("");
+  const [deliveryMode, setDeliveryMode] = React.useState<"auto" | "manual">("auto");
+  const [limitMode, setLimitMode] = React.useState<"default" | "unlimited" | "custom">("unlimited");
+  const [customLimit, setCustomLimit] = React.useState("3");
+  const [selectedAssetIds, setSelectedAssetIds] = React.useState<string[]>([]);
+
+  // External link asset form
+  const [extName, setExtName] = React.useState("");
+  const [extUrl, setExtUrl] = React.useState("");
+
+  // Email template settings
+  const [emailTpl, setEmailTpl] = React.useState<EmailTemplateState>({
+    subject: "Your {{shop_name}} digital download ({{order_number}})",
+    heading: "Your digital files are ready",
+    bodyText:
+      "Thank you for order {{order_number}}. Use the secure download portal below to verify your email and access your files.",
+    buttonText: "Open Download Portal",
+  });
 
   // Upload state
   const [uploadFile, setUploadFile] = React.useState<File | null>(null);
@@ -144,17 +173,22 @@ export function AdminApp() {
       }
       setMe(await meRes.json());
 
-      const [ovRes, ordRes, prodRes, assetRes] = await Promise.all([
+      const [ovRes, ordRes, prodRes, assetRes, tplRes] = await Promise.all([
         fetch("/api/admin/overview"),
         fetch(`/api/admin/orders?q=${encodeURIComponent(searchQ)}`),
         fetch("/api/admin/products"),
         fetch("/api/admin/assets"),
+        fetch("/api/admin/settings/email-template"),
       ]);
 
       if (ovRes.ok) setOverview(await ovRes.json());
       if (ordRes.ok) setOrders(((await ordRes.json()) as { orders: OrderRow[] }).orders);
       if (prodRes.ok) setProducts(((await prodRes.json()) as { products: ProductRow[] }).products);
       if (assetRes.ok) setAssets(((await assetRes.json()) as { assets: AssetRow[] }).assets);
+      if (tplRes.ok) {
+        const tplData = (await tplRes.json()) as { template: EmailTemplateState };
+        setEmailTpl(tplData.template);
+      }
     } catch {
       setError("Failed to load admin data.");
     }
@@ -183,6 +217,38 @@ export function AdminApp() {
     } else {
       const data = await res.json().catch(() => null);
       setError(data?.error?.message ?? "Resend failed.");
+    }
+  }
+
+  async function handleOrderRelease(orderId: string) {
+    setNotice(null);
+    setError(null);
+    const res = await fetch(`/api/admin/orders/${encodeURIComponent(orderId)}/release`, {
+      method: "POST",
+      headers: { "X-Requested-With": "fetch" },
+    });
+    if (res.ok) {
+      setNotice("Manual fulfillment released and delivery email queued.");
+      await openOrderDetail(orderId);
+    } else {
+      const data = await res.json().catch(() => null);
+      setError(data?.error?.message ?? "Release failed.");
+    }
+  }
+
+  async function handleReactivateEntitlement(entitlementId: string) {
+    setNotice(null);
+    setError(null);
+    const res = await fetch(`/api/admin/entitlements/${encodeURIComponent(entitlementId)}/reactivate`, {
+      method: "POST",
+      headers: { "X-Requested-With": "fetch" },
+    });
+    if (res.ok && selectedOrder) {
+      setNotice("Entitlement reactivated.");
+      await openOrderDetail(selectedOrder.order.id);
+    } else {
+      const data = await res.json().catch(() => null);
+      setError(data?.error?.message ?? "Reactivate failed.");
     }
   }
 
@@ -225,6 +291,13 @@ export function AdminApp() {
     e.preventDefault();
     setError(null);
     setNotice(null);
+    const accessLimit =
+      limitMode === "unlimited"
+        ? 0
+        : limitMode === "custom"
+          ? Math.max(1, parseInt(customLimit, 10) || 1)
+          : null;
+
     const res = await fetch("/api/admin/products", {
       method: "POST",
       headers: {
@@ -235,17 +308,66 @@ export function AdminApp() {
         externalVariantId: variantId.trim(),
         title: productTitle.trim(),
         active: true,
-        assetIds: selectedAssetId ? [selectedAssetId] : [],
+        deliveryMode,
+        accessLimit,
+        assetIds: selectedAssetIds,
       }),
     });
     if (res.ok) {
       setVariantId("");
       setProductTitle("");
+      setSelectedAssetIds([]);
       setNotice("Product variant mapping saved.");
       await loadAll();
     } else {
       const data = await res.json().catch(() => null);
       setError(data?.error?.message ?? "Could not save product mapping.");
+    }
+  }
+
+  async function handleAddExternalAsset(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    const res = await fetch("/api/admin/assets/external", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "fetch",
+      },
+      body: JSON.stringify({
+        displayName: extName.trim(),
+        externalUrl: extUrl.trim(),
+      }),
+    });
+    if (res.ok) {
+      setExtName("");
+      setExtUrl("");
+      setNotice("External link asset added.");
+      await loadAll();
+    } else {
+      const data = await res.json().catch(() => null);
+      setError(data?.error?.message ?? "Could not add external link.");
+    }
+  }
+
+  async function handleSaveEmailTemplate(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    const res = await fetch("/api/admin/settings/email-template", {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "fetch",
+      },
+      body: JSON.stringify(emailTpl),
+    });
+    if (res.ok) {
+      setNotice("Email template saved.");
+    } else {
+      const data = await res.json().catch(() => null);
+      setError(data?.error?.message ?? "Could not save email template.");
     }
   }
 
@@ -358,7 +480,7 @@ export function AdminApp() {
           )}
         </div>
         <div className="flex flex-wrap gap-2">
-          {(["overview", "orders", "products", "assets", "onboarding"] as TabKey[]).map((t) => (
+          {(["overview", "orders", "products", "assets", "settings", "onboarding"] as TabKey[]).map((t) => (
             <Button
               key={t}
               variant={tab === t ? "default" : "outline"}
@@ -543,15 +665,26 @@ export function AdminApp() {
             </CardHeader>
             {selectedOrder && (
               <CardContent className="space-y-4">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-semibold">{selectedOrder.order.display_number}</span>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => handleOrderResend(selectedOrder.order.id)}
-                  >
-                    <Send className="h-3.5 w-3.5" /> Resend Email
-                  </Button>
+                  <div className="flex gap-2">
+                    {selectedOrder.entitlements.some((e) => e.state === "pending_manual") && (
+                      <Button
+                        size="sm"
+                        variant="default"
+                        onClick={() => handleOrderRelease(selectedOrder.order.id)}
+                      >
+                        Fulfill &amp; Send
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handleOrderResend(selectedOrder.order.id)}
+                    >
+                      <Send className="h-3.5 w-3.5" /> Resend Email
+                    </Button>
+                  </div>
                 </div>
 
                 <div className="space-y-2">
@@ -584,13 +717,23 @@ export function AdminApp() {
                         >
                           Reset Quota
                         </Button>
-                        <Button
-                          size="sm"
-                          variant="destructive"
-                          onClick={() => handleEntitlementAction(ent.id, "revoke")}
-                        >
-                          Revoke
-                        </Button>
+                        {ent.state === "revoked" ? (
+                          <Button
+                            size="sm"
+                            variant="default"
+                            onClick={() => handleReactivateEntitlement(ent.id)}
+                          >
+                            Reactivate
+                          </Button>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="destructive"
+                            onClick={() => handleEntitlementAction(ent.id, "revoke")}
+                          >
+                            Revoke
+                          </Button>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -647,21 +790,72 @@ export function AdminApp() {
                   />
                 </div>
                 <div>
-                  <label className="text-xs font-medium block mb-1">Link Ready Asset</label>
+                  <label className="text-xs font-medium block mb-1">Fulfillment Delivery</label>
                   <select
                     className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm"
-                    value={selectedAssetId}
-                    onChange={(e) => setSelectedAssetId(e.target.value)}
+                    value={deliveryMode}
+                    onChange={(e) => setDeliveryMode(e.target.value as "auto" | "manual")}
                   >
-                    <option value="">— Select asset —</option>
+                    <option value="auto">Send automatically (instant + checkout button)</option>
+                    <option value="manual">Send manually (hold until released)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs font-medium block mb-1">Access Limit</label>
+                  <select
+                    className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm"
+                    value={limitMode}
+                    onChange={(e) =>
+                      setLimitMode(e.target.value as "default" | "unlimited" | "custom")
+                    }
+                  >
+                    <option value="unlimited">Unlimited downloads (Shopify default)</option>
+                    <option value="default">Use store default policy</option>
+                    <option value="custom">Custom session limit</option>
+                  </select>
+                  {limitMode === "custom" && (
+                    <Input
+                      type="number"
+                      min={1}
+                      max={1000}
+                      className="mt-2"
+                      value={customLimit}
+                      onChange={(e) => setCustomLimit(e.target.value)}
+                    />
+                  )}
+                </div>
+                <div>
+                  <label className="text-xs font-medium block mb-1">
+                    Attach Ready Assets (up to 50)
+                  </label>
+                  <div className="max-h-36 overflow-y-auto rounded-md border p-2 space-y-1.5 text-xs">
                     {assets
                       .filter((a) => a.state === "ready")
-                      .map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.display_name} ({a.version})
-                        </option>
-                      ))}
-                  </select>
+                      .map((a) => {
+                        const checked = selectedAssetIds.includes(a.id);
+                        return (
+                          <label key={a.id} className="flex items-center gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                setSelectedAssetIds((prev) =>
+                                  e.target.checked
+                                    ? [...prev, a.id]
+                                    : prev.filter((id) => id !== a.id)
+                                );
+                              }}
+                            />
+                            <span className="truncate">
+                              {a.display_name} ({a.version})
+                            </span>
+                          </label>
+                        );
+                      })}
+                    {assets.filter((a) => a.state === "ready").length === 0 && (
+                      <span className="text-muted-foreground">No ready assets yet.</span>
+                    )}
+                  </div>
                 </div>
                 <Button type="submit" className="w-full">
                   Save Variant Mapping
@@ -680,6 +874,8 @@ export function AdminApp() {
                   <TableRow>
                     <TableHead>Variant ID</TableHead>
                     <TableHead>Title</TableHead>
+                    <TableHead>Fulfillment</TableHead>
+                    <TableHead>Access Limit</TableHead>
                     <TableHead>Status</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -688,6 +884,16 @@ export function AdminApp() {
                     <TableRow key={p.id}>
                       <TableCell className="font-mono text-xs">{p.external_variant_id}</TableCell>
                       <TableCell>{p.title}</TableCell>
+                      <TableCell className="text-xs capitalize">
+                        {p.delivery_mode ?? "auto"}
+                      </TableCell>
+                      <TableCell className="text-xs">
+                        {p.access_limit === 0
+                          ? "Unlimited"
+                          : p.access_limit
+                            ? `${p.access_limit} sessions`
+                            : "Store default"}
+                      </TableCell>
                       <TableCell>
                         <Badge variant={p.active ? "success" : "secondary"}>
                           {p.active ? "Active" : "Inactive"}
@@ -704,55 +910,88 @@ export function AdminApp() {
 
       {tab === "assets" && (
         <div className="grid gap-6 lg:grid-cols-3">
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base flex items-center gap-2">
-                <Upload className="h-4 w-4" /> Direct R2 Multipart Upload
-              </CardTitle>
-              <CardDescription>
-                Streams 64 MiB chunks directly to private R2 without buffering in Worker memory.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <form onSubmit={handleMultipartUpload} className="space-y-3">
-                <div>
-                  <label className="text-xs font-medium block mb-1">Archive File</label>
-                  <Input
-                    type="file"
-                    onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-medium block mb-1">Version Tag</label>
-                  <Input
-                    value={uploadVersion}
-                    onChange={(e) => setUploadVersion(e.target.value)}
-                    required
-                  />
-                </div>
-                {uploadProgress !== null && (
-                  <div className="space-y-1">
-                    <div className="h-2 w-full rounded bg-secondary overflow-hidden">
-                      <div
-                        className="h-full bg-primary transition-all"
-                        style={{ width: `${uploadProgress}%` }}
-                      />
-                    </div>
-                    <p className="text-xs text-muted-foreground">{uploadProgress}% uploaded</p>
+          <div className="space-y-6">
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base flex items-center gap-2">
+                  <Upload className="h-4 w-4" /> Direct R2 Multipart Upload
+                </CardTitle>
+                <CardDescription>
+                  Streams 64 MiB chunks directly to private R2 without buffering in Worker memory.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <form onSubmit={handleMultipartUpload} className="space-y-3">
+                  <div>
+                    <label className="text-xs font-medium block mb-1">Archive File</label>
+                    <Input
+                      type="file"
+                      onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
+                      required
+                    />
                   </div>
-                )}
-                <Button type="submit" className="w-full" disabled={!uploadFile || uploadProgress !== null}>
-                  Start Multipart Upload
-                </Button>
-              </form>
-            </CardContent>
-          </Card>
+                  <div>
+                    <label className="text-xs font-medium block mb-1">Version Tag</label>
+                    <Input
+                      value={uploadVersion}
+                      onChange={(e) => setUploadVersion(e.target.value)}
+                      required
+                    />
+                  </div>
+                  {uploadProgress !== null && (
+                    <div className="space-y-1">
+                      <div className="h-2 w-full rounded bg-secondary overflow-hidden">
+                        <div
+                          className="h-full bg-primary transition-all"
+                          style={{ width: `${uploadProgress}%` }}
+                        />
+                      </div>
+                      <p className="text-xs text-muted-foreground">{uploadProgress}% uploaded</p>
+                    </div>
+                  )}
+                  <Button type="submit" className="w-full" disabled={!uploadFile || uploadProgress !== null}>
+                    Start Multipart Upload
+                  </Button>
+                </form>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base flex items-center gap-2">
+                  <Link2 className="h-4 w-4" /> Add External Link Asset
+                </CardTitle>
+                <CardDescription>
+                  Attach an external HTTPS resource (e.g. Notion, Google Drive, or license doc).
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <form onSubmit={handleAddExternalAsset} className="space-y-3">
+                  <Input
+                    placeholder="Display name (e.g. Setup Guide)"
+                    value={extName}
+                    onChange={(e) => setExtName(e.target.value)}
+                    required
+                  />
+                  <Input
+                    type="url"
+                    placeholder="https://..."
+                    value={extUrl}
+                    onChange={(e) => setExtUrl(e.target.value)}
+                    required
+                  />
+                  <Button type="submit" variant="outline" className="w-full">
+                    Add External Link
+                  </Button>
+                </form>
+              </CardContent>
+            </Card>
+          </div>
 
           <Card className="lg:col-span-2">
             <CardHeader>
               <CardTitle className="text-base flex items-center gap-2">
-                <HardDrive className="h-4 w-4" /> Private R2 Asset Registry
+                <HardDrive className="h-4 w-4" /> Private R2 &amp; External Asset Registry
               </CardTitle>
             </CardHeader>
             <CardContent>
@@ -760,6 +999,7 @@ export function AdminApp() {
                 <TableHeader>
                   <TableRow>
                     <TableHead>Name</TableHead>
+                    <TableHead>Type</TableHead>
                     <TableHead>Version</TableHead>
                     <TableHead>Size</TableHead>
                     <TableHead>State</TableHead>
@@ -769,8 +1009,13 @@ export function AdminApp() {
                   {assets.map((a) => (
                     <TableRow key={a.id}>
                       <TableCell className="font-medium">{a.display_name}</TableCell>
+                      <TableCell className="text-xs">
+                        <Badge variant="outline">{a.kind === "external_url" ? "Link" : "R2"}</Badge>
+                      </TableCell>
                       <TableCell className="font-mono text-xs">{a.version}</TableCell>
-                      <TableCell className="text-xs">{formatBytes(a.bytes)}</TableCell>
+                      <TableCell className="text-xs">
+                        {a.kind === "external_url" ? "—" : formatBytes(a.bytes)}
+                      </TableCell>
                       <TableCell>
                         <Badge variant={a.state === "ready" ? "success" : "warning"}>
                           {a.state}
@@ -783,6 +1028,61 @@ export function AdminApp() {
             </CardContent>
           </Card>
         </div>
+      )}
+
+      {tab === "settings" && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2">
+              <Mail className="h-4 w-4" /> Delivery Email Template
+            </CardTitle>
+            <CardDescription>
+              Customize the post-purchase email sent to customers. Supported variables:{" "}
+              <code>{"{{order_number}}"}</code>, <code>{"{{shop_name}}"}</code>,{" "}
+              <code>{"{{download_url}}"}</code>, <code>{"{{expires_at}}"}</code>,{" "}
+              <code>{"{{support_email}}"}</code>.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <form onSubmit={handleSaveEmailTemplate} className="space-y-4 max-w-2xl">
+              <div>
+                <label className="text-xs font-medium block mb-1">Email Subject</label>
+                <Input
+                  value={emailTpl.subject}
+                  onChange={(e) => setEmailTpl({ ...emailTpl, subject: e.target.value })}
+                  required
+                />
+              </div>
+              <div>
+                <label className="text-xs font-medium block mb-1">Heading</label>
+                <Input
+                  value={emailTpl.heading}
+                  onChange={(e) => setEmailTpl({ ...emailTpl, heading: e.target.value })}
+                  required
+                />
+              </div>
+              <div>
+                <label className="text-xs font-medium block mb-1">Body Copy</label>
+                <textarea
+                  rows={4}
+                  className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  value={emailTpl.bodyText}
+                  onChange={(e) => setEmailTpl({ ...emailTpl, bodyText: e.target.value })}
+                  required
+                />
+              </div>
+              <div>
+                <label className="text-xs font-medium block mb-1">Button Label</label>
+                <Input
+                  value={emailTpl.buttonText}
+                  onChange={(e) => setEmailTpl({ ...emailTpl, buttonText: e.target.value })}
+                  required
+                />
+              </div>
+              <Button type="submit">Save Email Template</Button>
+            </form>
+          </CardContent>
+        </Card>
       )}
 
       {tab === "onboarding" && (
