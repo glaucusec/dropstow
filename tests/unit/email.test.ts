@@ -35,4 +35,28 @@ describe("packages/email", () => {
     expect(otp.html).toContain("482910");
     expect(otp.text).toContain("10 minutes");
   });
+
+  it("renders custom email templates with safe variable interpolation and HTML escaping", () => {
+    const email = renderDeliveryEmail({
+      brandName: "60Frames",
+      orderNumber: "#2048",
+      portalUrl: "https://downloads.60frames.store/access/tok123",
+      expiresAtIso: "2026-12-20T00:00:00.000Z",
+      supportEmail: "support@60frames.store",
+      items: [{ title: "Master Pack", assetNames: ["pack.zip"] }],
+      customTemplate: {
+        subject: "[{{shop_name}}] Ready: {{order_number}}",
+        heading: "Download ready <img src=x onerror=alert(1)>",
+        bodyText: "Hi! Order {{order_number}} is ready.\nSupport: {{support_email}}",
+        buttonText: "Get Files Now",
+      },
+    });
+
+    expect(email.subject).toBe("[60Frames] Ready: #2048");
+    expect(email.html).not.toContain("<img");
+    expect(email.html).toContain("&lt;img src=x onerror=alert(1)&gt;");
+    expect(email.html).toContain("Order #2048 is ready.<br>Support: support@60frames.store");
+    expect(email.html).toContain("Get Files Now");
+    expect(email.text).toContain("Order #2048 is ready.");
+  });
 });

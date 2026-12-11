@@ -7,6 +7,13 @@ export function escapeHtml(input: string): string {
     .replace(/'/g, "&#39;");
 }
 
+export interface CustomDeliveryTemplate {
+  subject: string;
+  heading: string;
+  bodyText: string;
+  buttonText: string;
+}
+
 export interface DeliveryEmailInput {
   brandName: string;
   orderNumber: string;
@@ -17,6 +24,7 @@ export interface DeliveryEmailInput {
     title: string;
     assetNames: string[];
   }>;
+  customTemplate?: CustomDeliveryTemplate | null;
 }
 
 export interface RenderedEmail {
@@ -25,12 +33,44 @@ export interface RenderedEmail {
   text: string;
 }
 
+function interpolateTemplate(
+  raw: string,
+  vars: Record<string, string>,
+  escapeValues: boolean
+): string {
+  const base = escapeValues ? escapeHtml(raw) : raw;
+  return base.replace(/\{\{\s*(order_number|shop_name|download_url|expires_at|support_email)\s*\}\}/g, (_, key: string) => {
+    const val = vars[key] ?? "";
+    return escapeValues ? escapeHtml(val) : val;
+  });
+}
+
 export function renderDeliveryEmail(input: DeliveryEmailInput): RenderedEmail {
   const safeBrand = escapeHtml(input.brandName);
   const safeOrder = escapeHtml(input.orderNumber);
   const safeUrl = escapeHtml(input.portalUrl);
   const safeSupport = escapeHtml(input.supportEmail);
   const expiresFormatted = new Date(input.expiresAtIso).toUTCString();
+
+  const vars: Record<string, string> = {
+    order_number: input.orderNumber,
+    shop_name: input.brandName,
+    download_url: input.portalUrl,
+    expires_at: expiresFormatted,
+    support_email: input.supportEmail,
+  };
+
+  const tpl = input.customTemplate;
+  const subject = tpl
+    ? interpolateTemplate(tpl.subject, vars, false)
+    : `Your ${input.brandName} digital download (${input.orderNumber})`;
+  const headingHtml = tpl
+    ? interpolateTemplate(tpl.heading, vars, true)
+    : "Your digital files are ready";
+  const bodyHtml = tpl
+    ? interpolateTemplate(tpl.bodyText, vars, true).replace(/\n/g, "<br>")
+    : `Thank you for order <strong>${safeOrder}</strong>. Use the secure download portal below to verify your email and access your files.`;
+  const buttonTextHtml = tpl ? escapeHtml(tpl.buttonText) : "Open Download Portal";
 
   const itemsHtml = input.items
     .map((item) => {
@@ -53,7 +93,7 @@ export function renderDeliveryEmail(input: DeliveryEmailInput): RenderedEmail {
     })
     .join("\n");
 
-  const subject = `Your ${input.brandName} digital download (${input.orderNumber})`;
+  const subjectLine = subject;
 
   const html = `<!doctype html>
 <html lang="en">
@@ -66,9 +106,9 @@ export function renderDeliveryEmail(input: DeliveryEmailInput): RenderedEmail {
           <tr>
             <td>
               <p style="margin:0 0 8px;font-size:12px;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;color:#64748b;">${safeBrand}</p>
-              <h1 style="margin:0 0 16px;font-size:22px;line-height:1.3;color:#0f172a;">Your digital files are ready</h1>
+              <h1 style="margin:0 0 16px;font-size:22px;line-height:1.3;color:#0f172a;">${headingHtml}</h1>
               <p style="margin:0 0 20px;font-size:15px;line-height:1.6;color:#334155;">
-                Thank you for order <strong>${safeOrder}</strong>. Use the secure download portal below to verify your email and access your files.
+                ${bodyHtml}
               </p>
               <div style="margin:0 0 24px;padding:16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;">
                 <p style="margin:0 0 10px;font-size:13px;font-weight:600;color:#0f172a;">Included items</p>
@@ -78,7 +118,7 @@ export function renderDeliveryEmail(input: DeliveryEmailInput): RenderedEmail {
               </div>
               <p style="margin:0 0 24px;">
                 <a href="${safeUrl}" style="display:inline-block;padding:12px 22px;background:#0f172a;color:#ffffff;text-decoration:none;font-size:14px;font-weight:600;border-radius:8px;">
-                  Open Download Portal
+                  ${buttonTextHtml}
                 </a>
               </p>
               <p style="margin:0 0 12px;font-size:13px;line-height:1.5;color:#475569;">
@@ -101,9 +141,13 @@ export function renderDeliveryEmail(input: DeliveryEmailInput): RenderedEmail {
 </body>
 </html>`;
 
-  const text = `${input.brandName} — Your digital files are ready
+  const bodyTextPlain = tpl
+    ? interpolateTemplate(tpl.bodyText, vars, false)
+    : `Order: ${input.orderNumber}`;
 
-Order: ${input.orderNumber}
+  const text = `${input.brandName} — ${tpl ? interpolateTemplate(tpl.heading, vars, false) : "Your digital files are ready"}
+
+${bodyTextPlain}
 
 Included items:
 ${itemsText}
@@ -115,7 +159,7 @@ Access expires on: ${expiresFormatted}
 
 Need help? Contact ${input.supportEmail}`;
 
-  return { subject, html, text };
+  return { subject: subjectLine, html, text };
 }
 
 export interface OtpEmailInput {

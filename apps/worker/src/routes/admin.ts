@@ -4,9 +4,11 @@ import {
   CompleteUploadSchema,
   CreateExternalAssetSchema,
   CreateProductMappingSchema,
+  EmailTemplateSchema,
   ErrorCode,
   ExtendEntitlementSchema,
   InitUploadSchema,
+  ReplaceAssetSchema,
   ResetEntitlementSchema,
   RevokeEntitlementSchema,
   SignUploadPartSchema,
@@ -681,6 +683,117 @@ adminRoutes.post("/assets/external", async (c) => {
     .run();
 
   return c.json({ ok: true, assetId }, 201);
+});
+
+adminRoutes.post("/assets/:id/replace", async (c) => {
+  const tenantId = c.var.tenantId!;
+  const oldAssetId = c.req.param("id");
+  const body = await c.req.json().catch(() => null);
+  const parsed = ReplaceAssetSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: { code: ErrorCode.BAD_REQUEST, message: "Invalid replace payload", correlationId: c.var.correlationId } },
+      400
+    );
+  }
+
+  const [oldAsset, newAsset] = await Promise.all([
+    c.env.DB.prepare("SELECT id FROM assets WHERE tenant_id = ? AND id = ?")
+      .bind(tenantId, oldAssetId)
+      .first<{ id: string }>(),
+    c.env.DB.prepare("SELECT id, state FROM assets WHERE tenant_id = ? AND id = ?")
+      .bind(tenantId, parsed.data.newAssetId)
+      .first<{ id: string; state: string }>(),
+  ]);
+
+  if (!oldAsset || !newAsset || newAsset.state !== "ready") {
+    return c.json(
+      { error: { code: ErrorCode.NOT_FOUND, message: "Source or replacement ready asset not found", correlationId: c.var.correlationId } },
+      404
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const stmts: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      "UPDATE product_assets SET asset_id = ? WHERE tenant_id = ? AND asset_id = ?"
+    ).bind(newAsset.id, tenantId, oldAssetId),
+    c.env.DB.prepare(
+      "UPDATE assets SET state = 'archived' WHERE tenant_id = ? AND id = ?"
+    ).bind(tenantId, oldAssetId),
+    c.env.DB.prepare(
+      `INSERT INTO audit_events (id, tenant_id, actor_type, actor_id, action, target_type, target_id, safe_metadata, created_at)
+       VALUES (?, ?, 'admin', ?, 'asset.replaced', 'asset', ?, ?, ?)`
+    ).bind(
+      crypto.randomUUID(),
+      tenantId,
+      c.var.adminIdentity!,
+      oldAssetId,
+      JSON.stringify({ newAssetId: newAsset.id, applyToExistingOrders: parsed.data.applyToExistingOrders }),
+      nowIso
+    ),
+  ];
+
+  if (parsed.data.applyToExistingOrders) {
+    stmts.push(
+      c.env.DB.prepare(
+        `UPDATE entitlement_assets SET asset_id = ?
+         WHERE tenant_id = ? AND asset_id = ? AND entitlement_id IN (
+           SELECT id FROM entitlements WHERE tenant_id = ? AND state IN ('active', 'pending_manual')
+         )`
+      ).bind(newAsset.id, tenantId, oldAssetId, tenantId)
+    );
+  }
+
+  await c.env.DB.batch(stmts);
+  return c.json({ ok: true, newAssetId: newAsset.id });
+});
+
+adminRoutes.get("/settings/email-template", async (c) => {
+  const tenantId = c.var.tenantId!;
+  const row = await c.env.DB.prepare("SELECT email_template_json FROM tenants WHERE id = ?")
+    .bind(tenantId)
+    .first<{ email_template_json: string | null }>();
+
+  let template = {
+    subject: "Your {{shop_name}} digital download ({{order_number}})",
+    heading: "Your digital files are ready",
+    bodyText:
+      "Thank you for order {{order_number}}. Use the secure download portal below to verify your email and access your files.",
+    buttonText: "Open Download Portal",
+  };
+
+  if (row?.email_template_json) {
+    try {
+      const parsed = EmailTemplateSchema.safeParse(JSON.parse(row.email_template_json));
+      if (parsed.success) template = parsed.data;
+    } catch {
+      // keep default
+    }
+  }
+
+  return c.json({ template });
+});
+
+adminRoutes.put("/settings/email-template", async (c) => {
+  const tenantId = c.var.tenantId!;
+  const body = await c.req.json().catch(() => null);
+  const parsed = EmailTemplateSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: { code: ErrorCode.BAD_REQUEST, message: "Invalid email template", correlationId: c.var.correlationId } },
+      400
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  await c.env.DB.prepare(
+    "UPDATE tenants SET email_template_json = ?, updated_at = ? WHERE id = ?"
+  )
+    .bind(JSON.stringify(parsed.data), nowIso, tenantId)
+    .run();
+
+  return c.json({ ok: true, template: parsed.data });
 });
 
 adminRoutes.post("/uploads/init", async (c) => {

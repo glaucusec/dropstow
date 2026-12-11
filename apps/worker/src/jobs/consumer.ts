@@ -1,8 +1,9 @@
-import type {
-  NormalizedCancel,
-  NormalizedPaidOrder,
-  NormalizedRefund,
-  QueueMessage,
+import {
+  EmailTemplateSchema,
+  type NormalizedCancel,
+  type NormalizedPaidOrder,
+  type NormalizedRefund,
+  type QueueMessage,
 } from "@revsoliq/contracts";
 import { renderDeliveryEmail } from "@revsoliq/email";
 import {
@@ -112,7 +113,7 @@ async function handleSendEmail(env: Env, outboxId: string, tenantId: string): Pr
   const outbox = await env.DB.prepare(
     `SELECT eo.id, eo.order_id, eo.attempts, eo.encrypted_payload,
             o.display_number, o.email, o.payment_state,
-            t.name AS brand_name, t.sender_email, t.support_email
+            t.name AS brand_name, t.sender_email, t.support_email, t.email_template_json
      FROM email_outbox eo
      JOIN orders o ON o.id = eo.order_id AND o.tenant_id = eo.tenant_id
      JOIN tenants t ON t.id = eo.tenant_id
@@ -130,6 +131,7 @@ async function handleSendEmail(env: Env, outboxId: string, tenantId: string): Pr
       brand_name: string;
       sender_email: string;
       support_email: string;
+      email_template_json: string | null;
     }>();
 
   if (!outbox) return;
@@ -197,6 +199,16 @@ async function handleSendEmail(env: Env, outboxId: string, tenantId: string): Pr
       itemMap.set(row.line_title, list);
     }
 
+    let customTemplate = null;
+    if (outbox.email_template_json) {
+      try {
+        const parsedTpl = EmailTemplateSchema.safeParse(JSON.parse(outbox.email_template_json));
+        if (parsedTpl.success) customTemplate = parsedTpl.data;
+      } catch {
+        // Fall back to default template
+      }
+    }
+
     const portalUrl = `${env.PUBLIC_BASE_URL}/access/${encodeURIComponent(decrypted.portalToken)}`;
     const rendered = renderDeliveryEmail({
       brandName: outbox.brand_name,
@@ -205,6 +217,7 @@ async function handleSendEmail(env: Env, outboxId: string, tenantId: string): Pr
       expiresAtIso: latestExpiry,
       supportEmail: outbox.support_email,
       items: Array.from(itemMap.entries()).map(([title, assetNames]) => ({ title, assetNames })),
+      customTemplate,
     });
 
     const result = await sendResendEmail({
