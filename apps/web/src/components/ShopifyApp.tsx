@@ -31,7 +31,7 @@ export function ShopifyApp() {
     setError(null);
     try {
       const token = await getBridge()?.idToken?.();
-      if (!token) throw new Error("Reopen RevSoliq from your Shopify admin to connect this session.");
+      if (!token) throw new Error("Reopen Dropstow from your Shopify admin to connect this session.");
       const response = await fetch("/shopify/api/status", { headers: { Authorization: `Bearer ${token}` } });
       const data = await response.json();
       if (!response.ok) throw new Error(data?.error?.message ?? "Could not load the connected store.");
@@ -66,7 +66,7 @@ export function ShopifyApp() {
     setSyncing(true);
     try {
       const token = await getBridge()?.idToken?.();
-      if (!token) throw new Error("Reopen RevSoliq from Shopify admin and try again.");
+      if (!token) throw new Error("Reopen Dropstow from Shopify admin and try again.");
       const response = await fetch("/shopify/api/sync-products", {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
@@ -84,10 +84,10 @@ export function ShopifyApp() {
 
   return (
     <main className="mx-auto max-w-2xl space-y-5 px-4 py-10 sm:px-6 sm:py-12">
-      {!embedded && <Button asChild variant="ghost" className="-ml-2"><a href="/"><ArrowLeft aria-hidden="true" /> RevSoliq home</a></Button>}
+      {!embedded && <Button asChild variant="ghost" className="-ml-2"><a href="/"><ArrowLeft aria-hidden="true" /> Dropstow home</a></Button>}
       <header>
         <Typography as="h1" variant="page">{embedded ? "Digital delivery" : "Connect a Shopify store"}</Typography>
-        {!embedded && <p className="mt-2 text-sm text-muted-foreground">Install RevSoliq to deliver files from your Shopify orders.</p>}
+        {!embedded && <p className="mt-2 text-sm text-muted-foreground">Install Dropstow to deliver files from your Shopify orders.</p>}
       </header>
       {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
       {message && <Alert role="status"><AlertDescription>{message}</AlertDescription></Alert>}

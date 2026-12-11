@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "revsoliq-digital-delivery",
+  "name": "dropstow",
   "main": "apps/worker/src/index.ts",
   "compatibility_date": "2025-04-01",
   "compatibility_flags": ["nodejs_compat"],
@@ -27,13 +27,13 @@
     "PUBLIC_BASE_URL": "http://localhost:8787",
     "ADMIN_ORIGIN": "http://localhost:4321",
     "DELIVERY_ENABLED": "false",
-    "R2_BUCKET_NAME": "revsoliq-assets-dev",
+    "R2_BUCKET_NAME": "dropstow-assets-dev",
     "SHOPIFY_SCOPES": "read_products,read_orders"
   },
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "revsoliq-db-dev",
+      "database_name": "dropstow-db-dev",
       "database_id": "00000000-0000-0000-0000-000000000000",
       "migrations_dir": "migrations"
     }
@@ -41,23 +41,23 @@
   "r2_buckets": [
     {
       "binding": "ASSETS",
-      "bucket_name": "revsoliq-assets-dev"
+      "bucket_name": "dropstow-assets-dev"
     }
   ],
   "queues": {
     "producers": [
       {
         "binding": "EVENT_QUEUE",
-        "queue": "revsoliq-events-dev"
+        "queue": "dropstow-events-dev"
       }
     ],
     "consumers": [
       {
-        "queue": "revsoliq-events-dev",
+        "queue": "dropstow-events-dev",
         "max_batch_size": 10,
         "max_batch_timeout": 5,
         "max_retries": 5,
-        "dead_letter_queue": "revsoliq-events-dlq-dev"
+        "dead_letter_queue": "dropstow-events-dlq-dev"
       }
     ]
   },
@@ -66,19 +66,19 @@
   },
   "env": {
     "staging": {
-      "name": "revsoliq-digital-delivery-staging",
+      "name": "dropstow-staging",
       "vars": {
         "ENVIRONMENT": "staging",
-        "PUBLIC_BASE_URL": "https://staging-api.revsoliq.example",
-        "ADMIN_ORIGIN": "https://staging-admin.revsoliq.example",
+        "PUBLIC_BASE_URL": "https://staging-api.dropstow.example",
+        "ADMIN_ORIGIN": "https://staging-admin.dropstow.example",
         "DELIVERY_ENABLED": "false",
-        "R2_BUCKET_NAME": "revsoliq-assets-staging",
+        "R2_BUCKET_NAME": "dropstow-assets-staging",
         "SHOPIFY_SCOPES": "read_products,read_orders"
       },
       "d1_databases": [
         {
           "binding": "DB",
-          "database_name": "revsoliq-db-staging",
+          "database_name": "dropstow-db-staging",
           "database_id": "REPLACE_WITH_STAGING_D1_ID",
           "migrations_dir": "migrations"
         }
@@ -86,41 +86,41 @@
       "r2_buckets": [
         {
           "binding": "ASSETS",
-          "bucket_name": "revsoliq-assets-staging"
+          "bucket_name": "dropstow-assets-staging"
         }
       ],
       "queues": {
         "producers": [
           {
             "binding": "EVENT_QUEUE",
-            "queue": "revsoliq-events-staging"
+            "queue": "dropstow-events-staging"
           }
         ],
         "consumers": [
           {
-            "queue": "revsoliq-events-staging",
+            "queue": "dropstow-events-staging",
             "max_batch_size": 10,
             "max_batch_timeout": 5,
             "max_retries": 5,
-            "dead_letter_queue": "revsoliq-events-dlq-staging"
+            "dead_letter_queue": "dropstow-events-dlq-staging"
           }
         ]
       }
     },
     "production": {
-      "name": "revsoliq-digital-delivery-prod",
+      "name": "dropstow-prod",
       "vars": {
         "ENVIRONMENT": "production",
         "PUBLIC_BASE_URL": "https://downloads.example.com",
         "ADMIN_ORIGIN": "https://admin.example.com",
         "DELIVERY_ENABLED": "false",
-        "R2_BUCKET_NAME": "revsoliq-assets-prod",
+        "R2_BUCKET_NAME": "dropstow-assets-prod",
         "SHOPIFY_SCOPES": "read_products,read_orders"
       },
       "d1_databases": [
         {
           "binding": "DB",
-          "database_name": "revsoliq-db-prod",
+          "database_name": "dropstow-db-prod",
           "database_id": "REPLACE_WITH_PROD_D1_ID",
           "migrations_dir": "migrations"
         }
@@ -128,23 +128,23 @@
       "r2_buckets": [
         {
           "binding": "ASSETS",
-          "bucket_name": "revsoliq-assets-prod"
+          "bucket_name": "dropstow-assets-prod"
         }
       ],
       "queues": {
         "producers": [
           {
             "binding": "EVENT_QUEUE",
-            "queue": "revsoliq-events-prod"
+            "queue": "dropstow-events-prod"
           }
         ],
         "consumers": [
           {
-            "queue": "revsoliq-events-prod",
+            "queue": "dropstow-events-prod",
             "max_batch_size": 10,
             "max_batch_timeout": 5,
             "max_retries": 5,
-            "dead_letter_queue": "revsoliq-events-dlq-prod"
+            "dead_letter_queue": "dropstow-events-dlq-prod"
           }
         ]
       }

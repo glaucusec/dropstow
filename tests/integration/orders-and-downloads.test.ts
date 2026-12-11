@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_TENANT_POLICY } from "@revsoliq/contracts";
+import { DEFAULT_TENANT_POLICY } from "@dropstow/contracts";
 import { authorizeDownloadSession, renewDownloadSession } from "../../apps/worker/src/domain/downloads.js";
 import {
   processCancelEvent,

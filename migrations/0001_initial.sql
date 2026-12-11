@@ -1,4 +1,4 @@
--- RevSoliq Digital Delivery — Initial D1 Schema (SQLite)
+-- Dropstow — Initial D1 Schema (SQLite)
 -- All IDs are internal UUID/random strings; timestamps are UTC ISO-8601 TEXT; Shopify IDs are TEXT.
 
 PRAGMA foreign_keys = ON;

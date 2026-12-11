@@ -4,8 +4,8 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   resolve: {
     alias: {
-      "@revsoliq/contracts": resolve(process.cwd(), "packages/contracts/src/index.ts"),
-      "@revsoliq/email": resolve(process.cwd(), "packages/email/src/index.ts"),
+      "@dropstow/contracts": resolve(process.cwd(), "packages/contracts/src/index.ts"),
+      "@dropstow/email": resolve(process.cwd(), "packages/email/src/index.ts"),
     },
   },
   test: {

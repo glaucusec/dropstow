@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { DEFAULT_TENANT_POLICY } from "@revsoliq/contracts";
+import { DEFAULT_TENANT_POLICY } from "@dropstow/contracts";
 import worker from "../../apps/worker/src/index.js";
 import { createTestEnv } from "./d1-harness.js";
 

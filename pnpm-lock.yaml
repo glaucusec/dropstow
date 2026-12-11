@@ -29,7 +29,7 @@ importers:
       '@astrojs/react':
         specifier: ^4.2.1
         version: 4.4.2(@types/node@26.6.12)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(jiti@2.7.0)(lightningcss@1.33.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(yaml@2.9.1)
-      '@revsoliq/contracts':
+      '@dropstow/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
       '@tailwindcss/vite':
@@ -84,10 +84,10 @@ importers:
 
   apps/worker:
     dependencies:
-      '@revsoliq/contracts':
+      '@dropstow/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
-      '@revsoliq/email':
+      '@dropstow/email':
         specifier: workspace:*
         version: link:../../packages/email
       aws4fetch:

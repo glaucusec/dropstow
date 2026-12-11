@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_TENANT_POLICY } from "@revsoliq/contracts";
+import { DEFAULT_TENANT_POLICY } from "@dropstow/contracts";
 import worker from "../../apps/worker/src/index.js";
 import { handleQueueBatch } from "../../apps/worker/src/jobs/consumer.js";
 import { hmacOtp, randomToken, sha256Hex } from "../../apps/worker/src/security/crypto.js";
@@ -97,7 +97,7 @@ describe("integration: HTTP webhooks, OTP portal flow & tenant isolation", () =>
     const acked: string[] = [];
     await handleQueueBatch(
       {
-        queue: "revsoliq-events-dev",
+        queue: "dropstow-events-dev",
         messages: queuedMessages.map((m, idx) => ({
           id: `msg-${idx}`,
           timestamp: new Date(),

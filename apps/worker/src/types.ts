@@ -1,4 +1,4 @@
-import type { QueueMessage } from "@revsoliq/contracts";
+import type { QueueMessage } from "@dropstow/contracts";
 
 export interface Env {
   ENVIRONMENT: string;

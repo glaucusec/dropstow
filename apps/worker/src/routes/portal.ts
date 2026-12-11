@@ -5,8 +5,8 @@ import {
   ErrorCode,
   OtpRequestSchema,
   OtpVerifySchema,
-} from "@revsoliq/contracts";
-import { renderOtpEmail } from "@revsoliq/email";
+} from "@dropstow/contracts";
+import { renderOtpEmail } from "@dropstow/email";
 import { authorizeDownloadSession, renewDownloadSession } from "../domain/downloads.js";
 import { parseTenantPolicy, resolveMaxSessions } from "../domain/orders.js";
 import { sendResendEmail } from "../integrations/resend.js";
@@ -21,7 +21,7 @@ import type { AppVariables, Env } from "../types.js";
 
 export const portalRoutes = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 
-const SESSION_COOKIE_NAME = "revsoliq_session";
+const SESSION_COOKIE_NAME = "dropstow_session";
 
 function setNoStoreHeaders(c: { header: (k: string, v: string) => void }) {
   c.header("Cache-Control", "no-store, no-cache, must-revalidate, private");

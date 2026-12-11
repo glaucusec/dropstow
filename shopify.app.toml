@@ -2,7 +2,7 @@
 # Docs: https://shopify.dev/docs/apps/tools/cli/configuration
 
 client_id = "REPLACE_WITH_SHOPIFY_CLIENT_ID"
-name = "RevSoliq Digital Delivery"
+name = "Dropstow"
 application_url = "https://downloads.example.com/app"
 embedded = true
 

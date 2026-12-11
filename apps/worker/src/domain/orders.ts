@@ -5,7 +5,7 @@ import {
   type NormalizedPaidOrder,
   type NormalizedRefund,
   type TenantPolicy,
-} from "@revsoliq/contracts";
+} from "@dropstow/contracts";
 import { encryptText, randomToken, sha256Hex } from "../security/crypto.js";
 import type { Env } from "../types.js";
 

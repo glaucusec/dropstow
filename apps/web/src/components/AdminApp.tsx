@@ -3,7 +3,7 @@ import * as React from "react";
 import {
   CreateExternalAssetSchema, CreateProductMappingSchema, EmailTemplateSchema,
   InitUploadSchema, ReplaceAssetSchema, TenantPolicySchema, formatBytes,
-} from "@revsoliq/contracts";
+} from "@dropstow/contracts";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -689,7 +689,7 @@ export function AdminApp() {
       <aside className="console-sidebar">
         <a href="/" className="console-brand">
           <Package size={20} aria-hidden="true" />
-          <span>RevSoliq <small>Operator console</small></span>
+          <span>Dropstow <small>Operator console</small></span>
         </a>
         <nav aria-label="Operator console" className="console-nav">
           {(Object.entries(sections) as [TabKey, typeof sections[TabKey]][]).map(([key, section]) => (
@@ -701,7 +701,7 @@ export function AdminApp() {
             </Button>
           ))}
         </nav>
-        <Button asChild variant="ghost" className="console-home justify-start"><a href="/"><ArrowLeft size={16} aria-hidden="true" /> RevSoliq home</a></Button>
+        <Button asChild variant="ghost" className="console-home justify-start"><a href="/"><ArrowLeft size={16} aria-hidden="true" /> Dropstow home</a></Button>
       </aside>
       <main id="console-content" className="console-main" tabIndex={-1}>
         <header className="flex flex-wrap items-start justify-between gap-3">

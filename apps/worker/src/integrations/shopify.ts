@@ -2,7 +2,7 @@ import type {
   NormalizedCancel,
   NormalizedPaidOrder,
   NormalizedRefund,
-} from "@revsoliq/contracts";
+} from "@dropstow/contracts";
 
 /**
  * Quotes large unquoted integer values on Shopify ID keys before JSON.parse

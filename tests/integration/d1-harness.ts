@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import type { QueueMessage } from "@revsoliq/contracts";
+import type { QueueMessage } from "@dropstow/contracts";
 import type { Env } from "../../apps/worker/src/types.js";
 
 class MockD1PreparedStatement {
@@ -87,7 +87,7 @@ export function createTestEnv(overrides: Partial<Env> = {}): {
   const env: Env = {
     ENVIRONMENT: "development",
     PUBLIC_BASE_URL: "https://downloads.example.com",
-    ADMIN_ORIGIN: "https://admin.revsoliq.example",
+    ADMIN_ORIGIN: "https://admin.dropstow.example",
     DELIVERY_ENABLED: "false",
     DB: db as unknown as D1Database,
     ASSETS: {
@@ -103,7 +103,7 @@ export function createTestEnv(overrides: Partial<Env> = {}): {
       },
     } as unknown as Queue<QueueMessage>,
     R2_ACCOUNT_ID: "test-account-id",
-    R2_BUCKET_NAME: "revsoliq-assets-test",
+    R2_BUCKET_NAME: "dropstow-assets-test",
     R2_ACCESS_KEY_ID: "AKIAIOSFODNN7EXAMPLE",
     R2_SECRET_ACCESS_KEY: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
     SHOPIFY_WEBHOOK_SECRET_DEFAULT: "shpss_demo_test_secret",

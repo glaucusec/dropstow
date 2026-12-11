@@ -1,7 +1,7 @@
 import { Typography } from "@/components/ui/typography";
 import * as React from "react";
 import { ArrowUpRight, CircleAlert, Database, History, LayoutGrid, Mail, Package, ShoppingBag, TrendingUp, Webhook } from "lucide-react";
-import { formatBytes } from "@revsoliq/contracts";
+import { formatBytes } from "@dropstow/contracts";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";

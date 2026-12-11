@@ -4,8 +4,8 @@ import {
   type NormalizedPaidOrder,
   type NormalizedRefund,
   type QueueMessage,
-} from "@revsoliq/contracts";
-import { renderDeliveryEmail } from "@revsoliq/email";
+} from "@dropstow/contracts";
+import { renderDeliveryEmail } from "@dropstow/email";
 import {
   processCancelEvent,
   processPaidOrderEvent,

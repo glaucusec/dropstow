@@ -1,4 +1,4 @@
-import { ErrorCode, type ErrorCodeType } from "@revsoliq/contracts";
+import { ErrorCode, type ErrorCodeType } from "@dropstow/contracts";
 import { createPresignedR2GetUrl } from "../integrations/r2.js";
 import type { Env } from "../types.js";
 import { parseTenantPolicy, resolveMaxSessions } from "./orders.js";

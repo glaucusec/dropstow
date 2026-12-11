@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { ErrorCode, type QueueMessage } from "@revsoliq/contracts";
+import { ErrorCode, type QueueMessage } from "@dropstow/contracts";
 import { handleQueueBatch } from "./jobs/consumer.js";
 import { runScheduledRecovery } from "./jobs/recovery.js";
 import { adminRoutes } from "./routes/admin.js";
@@ -25,7 +25,7 @@ app.use("*", async (c, next) => {
 
 // Minimal liveness endpoint (no configuration disclosure)
 app.get("/health", (c) => {
-  return c.json({ ok: true, service: "revsoliq-digital-delivery" });
+  return c.json({ ok: true, service: "dropstow" });
 });
 
 app.route("/webhooks", webhooksRoutes);

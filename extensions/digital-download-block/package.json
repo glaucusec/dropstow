@@ -1,5 +1,5 @@
 {
-  "name": "@revsoliq/digital-download-extension",
+  "name": "@dropstow/digital-download-extension",
   "version": "0.1.0",
   "private": true,
   "type": "module",

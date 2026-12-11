@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
-import { DEFAULT_TENANT_POLICY, ErrorCode } from "@revsoliq/contracts";
+import { DEFAULT_TENANT_POLICY, ErrorCode } from "@dropstow/contracts";
 import { fetchShopifyVariantsGraphql } from "../integrations/shopify.js";
 import { decryptText, encryptText, randomToken, sha256Hex } from "../security/crypto.js";
 import {

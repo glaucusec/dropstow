@@ -13,7 +13,7 @@ import {
   RevokeEntitlementSchema,
   SignUploadPartSchema,
   TenantPolicySchema,
-} from "@revsoliq/contracts";
+} from "@dropstow/contracts";
 import { createPresignedR2UploadPartUrl } from "../integrations/r2.js";
 import { verifyCloudflareAccessJwt } from "../security/access.js";
 import { encryptText, randomToken, sha256Hex } from "../security/crypto.js";

@@ -1,6 +1,6 @@
 import { Typography } from "@/components/ui/typography";
 import * as React from "react";
-import { formatBytes } from "@revsoliq/contracts";
+import { formatBytes } from "@dropstow/contracts";
 import { Download, ExternalLink, Lock, Mail, RefreshCw, ShieldCheck, AlertCircle } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";

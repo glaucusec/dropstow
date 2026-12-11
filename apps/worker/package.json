@@ -1,5 +1,5 @@
 {
-  "name": "@revsoliq/worker",
+  "name": "@dropstow/worker",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -9,8 +9,8 @@
     "build": "tsc --noEmit"
   },
   "dependencies": {
-    "@revsoliq/contracts": "workspace:*",
-    "@revsoliq/email": "workspace:*",
+    "@dropstow/contracts": "workspace:*",
+    "@dropstow/email": "workspace:*",
     "aws4fetch": "^1.0.20",
     "drizzle-orm": "^0.41.0",
     "hono": "^4.7.6",

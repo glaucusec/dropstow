@@ -1,4 +1,4 @@
-# Dropcrate
+# Dropstow
 
 Cloudflare-native large-asset digital delivery for Shopify merchants, built with **pnpm**, **Astro**, **Tailwind CSS**, **shadcn/ui**, **Hono**, **D1**, **Private R2**, and **Cloudflare Queues**.
 
@@ -44,7 +44,7 @@ pnpm build
 
 ## Cloudflare Provisioning & Deploy
 
-1. Create D1, R2 (private, no public access), and Queues (`revsoliq-events-*` and DLQ) per environment.
+1. Create D1, R2 (private, no public access), and Queues (`dropstow-events-*` and DLQ) per environment.
 2. Update `database_id` placeholders in `wrangler.jsonc`.
 3. Apply migrations and set secrets:
    ```bash
