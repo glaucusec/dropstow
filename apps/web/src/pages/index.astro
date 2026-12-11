@@ -1,0 +1,80 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+---
+
+<BaseLayout title="RevSoliq Digital Delivery — Large-Asset Fulfillment for Shopify">
+  <header class="border-b bg-card">
+    <div class="mx-auto flex max-w-5xl items-center justify-between px-4 py-4">
+      <div class="flex items-center gap-2.5">
+        <span class="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-primary-foreground font-bold text-sm">
+          R
+        </span>
+        <span class="font-semibold tracking-tight">RevSoliq Digital Delivery</span>
+      </div>
+      <nav class="flex items-center gap-4 text-sm">
+        <a href="/admin" class="text-muted-foreground hover:text-foreground transition-colors">Operator Console</a>
+        <a href="/app" class="rounded-md bg-primary px-3.5 py-1.5 text-primary-foreground font-medium hover:bg-primary/90 transition-colors">
+          Connect Shopify
+        </a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="mx-auto max-w-5xl px-4 py-16 space-y-16">
+    <section class="max-w-2xl space-y-5">
+      <div class="inline-flex items-center rounded-full border bg-card px-3 py-1 text-xs font-medium text-muted-foreground">
+        Cloudflare Workers · Private R2 · Shopify Ready
+      </div>
+      <h1 class="text-4xl font-bold tracking-tight sm:text-5xl">
+        Reliable multi-gigabyte digital delivery for Shopify.
+      </h1>
+      <p class="text-lg text-muted-foreground leading-relaxed">
+        Built for video, audio, and design asset stores shipping 8 GB to 18 GB+ archives.
+        Private Cloudflare R2 storage, purchase-scoped email OTP verification, resumable download
+        sessions, and instant refund revocation.
+      </p>
+      <div class="flex flex-wrap gap-3 pt-2">
+        <a href="/app" class="inline-flex items-center rounded-md bg-primary px-5 py-2.5 text-sm font-medium text-primary-foreground hover:bg-primary/90">
+          Install on Shopify Store
+        </a>
+        <a href="/admin" class="inline-flex items-center rounded-md border bg-card px-5 py-2.5 text-sm font-medium hover:bg-accent">
+          Open Operator Console
+        </a>
+      </div>
+    </section>
+
+    <section class="grid gap-6 sm:grid-cols-3">
+      <div class="rounded-xl border bg-card p-6 space-y-2">
+        <h2 class="font-semibold">Private R2 &amp; Resume</h2>
+        <p class="text-sm text-muted-foreground">
+          Objects stay private. Customers receive short-lived S3-signed URLs with HTTP Range support
+          and same-session renewal without burning quota.
+        </p>
+      </div>
+      <div class="rounded-xl border bg-card p-6 space-y-2">
+        <h2 class="font-semibold">Idempotent Webhooks</h2>
+        <p class="text-sm text-muted-foreground">
+          HMAC-verified Shopify webhooks land in a durable D1 inbox, deduplicate out-of-order
+          refunds, and dispatch via Cloudflare Queues.
+        </p>
+      </div>
+      <div class="rounded-xl border bg-card p-6 space-y-2">
+        <h2 class="font-semibold">Dual-Mode Shopify</h2>
+        <p class="text-sm text-muted-foreground">
+          Deploy immediately with merchant-configured webhooks for your pilot store, or publish
+          to the Shopify App Store with OAuth and App Bridge.
+        </p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="border-t py-8">
+    <div class="mx-auto flex max-w-5xl items-center justify-between px-4 text-xs text-muted-foreground">
+      <span>RevSoliq Digital Delivery</span>
+      <div class="flex gap-4">
+        <a href="/privacy" class="hover:text-foreground">Privacy Policy</a>
+        <a href="/terms" class="hover:text-foreground">Terms of Service</a>
+      </div>
+    </div>
+  </footer>
+</BaseLayout>

@@ -1,0 +1,8 @@
+---
+import BaseLayout from "../../layouts/BaseLayout.astro";
+import { ShopifyApp } from "../../components/ShopifyApp";
+---
+
+<BaseLayout title="RevSoliq Shopify App" noIndex={true}>
+  <ShopifyApp client:load />
+</BaseLayout>

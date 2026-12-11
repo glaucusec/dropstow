@@ -1,0 +1,23 @@
+{
+  "name": "@revsoliq/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@revsoliq/contracts": "workspace:*",
+    "@revsoliq/email": "workspace:*",
+    "aws4fetch": "^1.0.20",
+    "drizzle-orm": "^0.41.0",
+    "hono": "^4.7.6",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250404.0",
+    "typescript": "^5.8.2"
+  }
+}

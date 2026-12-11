@@ -1,0 +1,35 @@
+# Shopify App Configuration for Public / Custom App Store Distribution
+# Docs: https://shopify.dev/docs/apps/tools/cli/configuration
+
+client_id = "REPLACE_WITH_SHOPIFY_CLIENT_ID"
+name = "RevSoliq Digital Delivery"
+application_url = "https://downloads.60frames.store/app"
+embedded = true
+
+[build]
+automatically_update_urls_on_dev = true
+dev_store_url = "60frames-dev.myshopify.com"
+
+[access_scopes]
+scopes = "read_products,read_orders"
+
+[auth]
+redirect_urls = [
+  "https://downloads.60frames.store/shopify/auth/callback",
+  "http://localhost:8787/shopify/auth/callback"
+]
+
+[webhooks]
+api_version = "2025-04"
+
+  [[webhooks.subscriptions]]
+  topics = [ "orders/paid", "orders/cancelled", "refunds/create", "app/uninstalled" ]
+  uri = "/webhooks/shopify/app"
+
+  # Mandatory GDPR / Privacy compliance webhooks required for Shopify App Store approval
+  [[webhooks.subscriptions]]
+  compliance_topics = [ "customers/data_request", "customers/redact", "shop/redact" ]
+  uri = "/webhooks/shopify/compliance"
+
+[pos]
+embedded = false

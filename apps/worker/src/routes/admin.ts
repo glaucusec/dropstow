@@ -1,0 +1,740 @@
+import { Hono } from "hono";
+import { getCookie } from "hono/cookie";
+import {
+  CompleteUploadSchema,
+  CreateProductMappingSchema,
+  ErrorCode,
+  ExtendEntitlementSchema,
+  InitUploadSchema,
+  ResetEntitlementSchema,
+  RevokeEntitlementSchema,
+  SignUploadPartSchema,
+} from "@revsoliq/contracts";
+import { createPresignedR2UploadPartUrl } from "../integrations/r2.js";
+import { verifyCloudflareAccessJwt } from "../security/access.js";
+import { encryptText, randomToken, sha256Hex } from "../security/crypto.js";
+import type { AppVariables, Env } from "../types.js";
+
+export const adminRoutes = new Hono<{ Bindings: Env; Variables: AppVariables }>();
+
+// Cloudflare Access JWT + Tenant Membership middleware
+adminRoutes.use("*", async (c, next) => {
+  const jwt =
+    c.req.header("cf-access-jwt-assertion") ?? getCookie(c, "CF_Authorization");
+  const claims = await verifyCloudflareAccessJwt(jwt, c.env);
+
+  if (!claims) {
+    return c.json(
+      { error: { code: ErrorCode.UNAUTHORIZED, message: "Cloudflare Access authentication required", correlationId: c.var.correlationId } },
+      401
+    );
+  }
+
+  const requestedTenantId = c.req.header("x-tenant-id");
+  const membership = requestedTenantId
+    ? await c.env.DB.prepare(
+        "SELECT tenant_id, role FROM memberships WHERE verified_identity = ? AND tenant_id = ?"
+      )
+        .bind(claims.email, requestedTenantId)
+        .first<{ tenant_id: string; role: "owner" | "operator" | "viewer" }>()
+    : await c.env.DB.prepare(
+        "SELECT tenant_id, role FROM memberships WHERE verified_identity = ? ORDER BY created_at ASC LIMIT 1"
+      )
+        .bind(claims.email)
+        .first<{ tenant_id: string; role: "owner" | "operator" | "viewer" }>();
+
+  if (!membership) {
+    return c.json(
+      { error: { code: ErrorCode.FORBIDDEN, message: "No tenant membership found", correlationId: c.var.correlationId } },
+      403
+    );
+  }
+
+  // CSRF check for all state-changing admin calls
+  if (c.req.method !== "GET" && c.req.method !== "HEAD") {
+    if (c.req.header("x-requested-with") !== "fetch") {
+      return c.json(
+        { error: { code: ErrorCode.FORBIDDEN, message: "Missing CSRF header", correlationId: c.var.correlationId } },
+        403
+      );
+    }
+    if (membership.role === "viewer") {
+      return c.json(
+        { error: { code: ErrorCode.FORBIDDEN, message: "Operator role required", correlationId: c.var.correlationId } },
+        403
+      );
+    }
+  }
+
+  c.set("adminIdentity", claims.email);
+  c.set("tenantId", membership.tenant_id);
+  c.set("tenantRole", membership.role);
+  await next();
+});
+
+adminRoutes.get("/me", async (c) => {
+  const tenantId = c.var.tenantId!;
+  const tenant = await c.env.DB.prepare(
+    "SELECT id, slug, name, shop_domain, state, sender_email, support_email, storage_quota_bytes FROM tenants WHERE id = ?"
+  )
+    .bind(tenantId)
+    .first();
+
+  return c.json({
+    identity: c.var.adminIdentity,
+    role: c.var.tenantRole,
+    deliveryEnabled: c.env.DELIVERY_ENABLED === "true",
+    tenant,
+  });
+});
+
+adminRoutes.get("/overview", async (c) => {
+  const tenantId = c.var.tenantId!;
+
+  const [ordersCount, inboxPending, outboxCounts, storageUsed, exceptions] = await Promise.all([
+    c.env.DB.prepare("SELECT COUNT(*) AS cnt FROM orders WHERE tenant_id = ?")
+      .bind(tenantId)
+      .first<{ cnt: number }>(),
+    c.env.DB.prepare(
+      "SELECT COUNT(*) AS cnt FROM webhook_inbox WHERE tenant_id = ? AND state IN ('pending', 'processing', 'failed', 'dlq')"
+    )
+      .bind(tenantId)
+      .first<{ cnt: number }>(),
+    c.env.DB.prepare(
+      `SELECT state, COUNT(*) AS cnt FROM email_outbox WHERE tenant_id = ? GROUP BY state`
+    )
+      .bind(tenantId)
+      .all<{ state: string; cnt: number }>(),
+    c.env.DB.prepare(
+      "SELECT COALESCE(SUM(bytes), 0) AS total_bytes FROM assets WHERE tenant_id = ? AND state IN ('ready', 'pending')"
+    )
+      .bind(tenantId)
+      .first<{ total_bytes: number }>(),
+    c.env.DB.prepare(
+      `SELECT id, display_number, email, payment_state, created_at
+       FROM orders WHERE tenant_id = ? AND payment_state = 'review'
+       ORDER BY created_at DESC LIMIT 20`
+    )
+      .bind(tenantId)
+      .all(),
+  ]);
+
+  return c.json({
+    totalOrders: ordersCount?.cnt ?? 0,
+    pendingInbox: inboxPending?.cnt ?? 0,
+    outboxByState: Object.fromEntries(outboxCounts.results.map((r) => [r.state, r.cnt])),
+    storageUsedBytes: storageUsed?.total_bytes ?? 0,
+    reviewOrders: exceptions.results,
+  });
+});
+
+adminRoutes.get("/orders", async (c) => {
+  const tenantId = c.var.tenantId!;
+  const state = c.req.query("state");
+  const q = c.req.query("q");
+  const limit = Math.min(100, Math.max(1, Number(c.req.query("limit") ?? "50")));
+
+  let sql = `SELECT id, shopify_order_id, display_number, email, currency, payment_state, is_test, created_at, updated_at
+             FROM orders WHERE tenant_id = ?`;
+  const binds: unknown[] = [tenantId];
+
+  if (state) {
+    sql += " AND payment_state = ?";
+    binds.push(state);
+  }
+  if (q) {
+    sql += " AND (display_number LIKE ? OR email LIKE ? OR shopify_order_id LIKE ?)";
+    binds.push(`%${q}%`, `%${q}%`, `%${q}%`);
+  }
+  sql += " ORDER BY created_at DESC LIMIT ?";
+  binds.push(limit);
+
+  const rows = await c.env.DB.prepare(sql).bind(...binds).all();
+  return c.json({ orders: rows.results });
+});
+
+adminRoutes.get("/orders/:id", async (c) => {
+  const tenantId = c.var.tenantId!;
+  const orderId = c.req.param("id");
+
+  const order = await c.env.DB.prepare("SELECT * FROM orders WHERE tenant_id = ? AND id = ?")
+    .bind(tenantId, orderId)
+    .first();
+
+  if (!order) {
+    return c.json(
+      { error: { code: ErrorCode.NOT_FOUND, message: "Order not found", correlationId: c.var.correlationId } },
+      404
+    );
+  }
+
+  const [lines, entitlements, emails, audit] = await Promise.all([
+    c.env.DB.prepare("SELECT * FROM order_lines WHERE tenant_id = ? AND order_id = ?")
+      .bind(tenantId, orderId)
+      .all(),
+    c.env.DB.prepare(
+      `SELECT e.*, ea.asset_id, a.display_name AS asset_name, a.bytes AS asset_bytes
+       FROM entitlements e
+       LEFT JOIN entitlement_assets ea ON ea.entitlement_id = e.id AND ea.tenant_id = e.tenant_id
+       LEFT JOIN assets a ON a.id = ea.asset_id AND a.tenant_id = e.tenant_id
+       WHERE e.tenant_id = ? AND e.order_id = ?`
+    )
+      .bind(tenantId, orderId)
+      .all(),
+    c.env.DB.prepare(
+      `SELECT id, kind, generation, state, attempts, provider_id, last_error, created_at, updated_at
+       FROM email_outbox WHERE tenant_id = ? AND order_id = ? ORDER BY generation DESC`
+    )
+      .bind(tenantId, orderId)
+      .all(),
+    c.env.DB.prepare(
+      `SELECT id, actor_type, actor_id, action, target_type, target_id, safe_metadata, created_at
+       FROM audit_events WHERE tenant_id = ? AND target_id = ? ORDER BY created_at DESC LIMIT 50`
+    )
+      .bind(tenantId, orderId)
+      .all(),
+  ]);
+
+  return c.json({
+    order,
+    lines: lines.results,
+    entitlements: entitlements.results,
+    emails: emails.results,
+    audit: audit.results,
+  });
+});
+
+adminRoutes.post("/orders/:id/resend", async (c) => {
+  const tenantId = c.var.tenantId!;
+  const orderId = c.req.param("id");
+  const nowIso = new Date().toISOString();
+
+  const order = await c.env.DB.prepare(
+    "SELECT id, email, payment_state FROM orders WHERE tenant_id = ? AND id = ?"
+  )
+    .bind(tenantId, orderId)
+    .first<{ id: string; email: string | null; payment_state: string }>();
+
+  if (!order) {
+    return c.json(
+      { error: { code: ErrorCode.NOT_FOUND, message: "Order not found", correlationId: c.var.correlationId } },
+      404
+    );
+  }
+  if (!order.email || order.payment_state === "cancelled" || order.payment_state === "refunded") {
+    return c.json(
+      { error: { code: ErrorCode.CONFLICT, message: "Order is not eligible for email delivery", correlationId: c.var.correlationId } },
+      409
+    );
+  }
+
+  const maxGenRow = await c.env.DB.prepare(
+    "SELECT COALESCE(MAX(generation), 0) AS max_gen FROM email_outbox WHERE tenant_id = ? AND order_id = ?"
+  )
+    .bind(tenantId, orderId)
+    .first<{ max_gen: number }>();
+
+  const nextGen = (maxGenRow?.max_gen ?? 0) + 1;
+  const rawPortalToken = randomToken(32);
+  const tokenHash = await sha256Hex(rawPortalToken);
+  const ent = await c.env.DB.prepare(
+    "SELECT expires_at FROM entitlements WHERE tenant_id = ? AND order_id = ? AND state = 'active' ORDER BY expires_at DESC LIMIT 1"
+  )
+    .bind(tenantId, orderId)
+    .first<{ expires_at: string }>();
+
+  if (!ent) {
+    return c.json(
+      { error: { code: ErrorCode.CONFLICT, message: "No active entitlements to resend", correlationId: c.var.correlationId } },
+      409
+    );
+  }
+
+  const encKey = c.env.TOKEN_ENCRYPTION_KEY ?? "dev-insecure-key-replace-in-prod";
+  const encryptedPayload = await encryptText(encKey, JSON.stringify({ portalToken: rawPortalToken }));
+  const outboxId = crypto.randomUUID();
+
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `INSERT INTO portal_tokens (id, tenant_id, order_id, token_hash, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    ).bind(crypto.randomUUID(), tenantId, orderId, tokenHash, ent.expires_at, nowIso),
+    c.env.DB.prepare(
+      `INSERT INTO email_outbox (id, tenant_id, order_id, kind, generation, state, attempts, encrypted_payload, next_attempt_at, created_at, updated_at)
+       VALUES (?, ?, ?, 'resend', ?, 'pending', 0, ?, ?, ?, ?)`
+    ).bind(outboxId, tenantId, orderId, nextGen, encryptedPayload, nowIso, nowIso, nowIso),
+    c.env.DB.prepare(
+      `INSERT INTO audit_events (id, tenant_id, actor_type, actor_id, action, target_type, target_id, safe_metadata, created_at)
+       VALUES (?, ?, 'admin', ?, 'order.email_resent', 'order', ?, ?, ?)`
+    ).bind(
+      crypto.randomUUID(),
+      tenantId,
+      c.var.adminIdentity!,
+      orderId,
+      JSON.stringify({ generation: nextGen }),
+      nowIso
+    ),
+  ]);
+
+  try {
+    await c.env.EVENT_QUEUE.send({ type: "send_email", outboxId, tenantId });
+  } catch {
+    // Cron recovery will pick up pending outbox row
+  }
+
+  return c.json({ ok: true, outboxId, generation: nextGen });
+});
+
+adminRoutes.post("/entitlements/:id/extend", async (c) => {
+  const tenantId = c.var.tenantId!;
+  const entitlementId = c.req.param("id");
+  const body = await c.req.json().catch(() => null);
+  const parsed = ExtendEntitlementSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: { code: ErrorCode.BAD_REQUEST, message: "Invalid expiry or reason", correlationId: c.var.correlationId } },
+      400
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const res = await c.env.DB.prepare(
+    `UPDATE entitlements SET expires_at = ?, state = 'active', updated_at = ?
+     WHERE tenant_id = ? AND id = ?`
+  )
+    .bind(parsed.data.expiresAt, nowIso, tenantId, entitlementId)
+    .run();
+
+  if ((res.meta?.changes ?? 0) === 0) {
+    return c.json(
+      { error: { code: ErrorCode.NOT_FOUND, message: "Entitlement not found", correlationId: c.var.correlationId } },
+      404
+    );
+  }
+
+  await c.env.DB.prepare(
+    `INSERT INTO audit_events (id, tenant_id, actor_type, actor_id, action, target_type, target_id, safe_metadata, created_at)
+     VALUES (?, ?, 'admin', ?, 'entitlement.extended', 'entitlement', ?, ?, ?)`
+  )
+    .bind(
+      crypto.randomUUID(),
+      tenantId,
+      c.var.adminIdentity!,
+      entitlementId,
+      JSON.stringify({ expiresAt: parsed.data.expiresAt, reason: parsed.data.reason }),
+      nowIso
+    )
+    .run();
+
+  return c.json({ ok: true });
+});
+
+adminRoutes.post("/entitlements/:id/reset", async (c) => {
+  const tenantId = c.var.tenantId!;
+  const entitlementId = c.req.param("id");
+  const body = await c.req.json().catch(() => null);
+  const parsed = ResetEntitlementSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: { code: ErrorCode.BAD_REQUEST, message: "Reason is required", correlationId: c.var.correlationId } },
+      400
+    );
+  }
+
+  const existing = await c.env.DB.prepare(
+    "SELECT id FROM entitlements WHERE tenant_id = ? AND id = ?"
+  )
+    .bind(tenantId, entitlementId)
+    .first<{ id: string }>();
+
+  if (!existing) {
+    return c.json(
+      { error: { code: ErrorCode.NOT_FOUND, message: "Entitlement not found", correlationId: c.var.correlationId } },
+      404
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const stmts: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      "DELETE FROM download_sessions WHERE tenant_id = ? AND entitlement_id = ?"
+    ).bind(tenantId, entitlementId),
+    c.env.DB.prepare(
+      `INSERT INTO audit_events (id, tenant_id, actor_type, actor_id, action, target_type, target_id, safe_metadata, created_at)
+       VALUES (?, ?, 'admin', ?, 'entitlement.quota_reset', 'entitlement', ?, ?, ?)`
+    ).bind(
+      crypto.randomUUID(),
+      tenantId,
+      c.var.adminIdentity!,
+      entitlementId,
+      JSON.stringify({ reason: parsed.data.reason }),
+      nowIso
+    ),
+  ];
+
+  if (parsed.data.maxDownloadSessionsPerAsset) {
+    stmts.push(
+      c.env.DB.prepare(
+        "UPDATE entitlement_assets SET max_sessions_override = ? WHERE tenant_id = ? AND entitlement_id = ?"
+      ).bind(parsed.data.maxDownloadSessionsPerAsset, tenantId, entitlementId)
+    );
+  }
+
+  await c.env.DB.batch(stmts);
+  return c.json({ ok: true });
+});
+
+adminRoutes.post("/entitlements/:id/revoke", async (c) => {
+  const tenantId = c.var.tenantId!;
+  const entitlementId = c.req.param("id");
+  const body = await c.req.json().catch(() => null);
+  const parsed = RevokeEntitlementSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: { code: ErrorCode.BAD_REQUEST, message: "Reason is required", correlationId: c.var.correlationId } },
+      400
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const res = await c.env.DB.prepare(
+    `UPDATE entitlements SET state = 'revoked', revoked_reason = ?, updated_at = ?
+     WHERE tenant_id = ? AND id = ?`
+  )
+    .bind(parsed.data.reason, nowIso, tenantId, entitlementId)
+    .run();
+
+  if ((res.meta?.changes ?? 0) === 0) {
+    return c.json(
+      { error: { code: ErrorCode.NOT_FOUND, message: "Entitlement not found", correlationId: c.var.correlationId } },
+      404
+    );
+  }
+
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      "UPDATE download_sessions SET state = 'revoked' WHERE tenant_id = ? AND entitlement_id = ? AND state = 'active'"
+    ).bind(tenantId, entitlementId),
+    c.env.DB.prepare(
+      `INSERT INTO audit_events (id, tenant_id, actor_type, actor_id, action, target_type, target_id, safe_metadata, created_at)
+       VALUES (?, ?, 'admin', ?, 'entitlement.revoked', 'entitlement', ?, ?, ?)`
+    ).bind(
+      crypto.randomUUID(),
+      tenantId,
+      c.var.adminIdentity!,
+      entitlementId,
+      JSON.stringify({ reason: parsed.data.reason }),
+      nowIso
+    ),
+  ]);
+
+  return c.json({ ok: true });
+});
+
+adminRoutes.get("/products", async (c) => {
+  const tenantId = c.var.tenantId!;
+  const productsRows = await c.env.DB.prepare(
+    "SELECT * FROM products WHERE tenant_id = ? ORDER BY created_at DESC"
+  )
+    .bind(tenantId)
+    .all();
+
+  const mappingsRows = await c.env.DB.prepare(
+    `SELECT pa.product_id, a.id AS asset_id, a.display_name, a.version, a.bytes, a.state
+     FROM product_assets pa
+     JOIN assets a ON a.id = pa.asset_id AND a.tenant_id = pa.tenant_id
+     WHERE pa.tenant_id = ?
+     ORDER BY pa.sort_order ASC`
+  )
+    .bind(tenantId)
+    .all();
+
+  return c.json({
+    products: productsRows.results,
+    mappings: mappingsRows.results,
+  });
+});
+
+adminRoutes.post("/products", async (c) => {
+  const tenantId = c.var.tenantId!;
+  const body = await c.req.json().catch(() => null);
+  const parsed = CreateProductMappingSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: { code: ErrorCode.BAD_REQUEST, message: "Invalid product mapping", correlationId: c.var.correlationId } },
+      400
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const productId = crypto.randomUUID();
+
+  await c.env.DB.prepare(
+    `INSERT INTO products (id, tenant_id, external_variant_id, external_product_id, title, active, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(tenant_id, external_variant_id) DO UPDATE SET
+       title = excluded.title,
+       external_product_id = COALESCE(excluded.external_product_id, products.external_product_id),
+       active = excluded.active,
+       updated_at = excluded.updated_at`
+  )
+    .bind(
+      productId,
+      tenantId,
+      parsed.data.externalVariantId,
+      parsed.data.externalProductId ?? null,
+      parsed.data.title,
+      parsed.data.active ? 1 : 0,
+      nowIso,
+      nowIso
+    )
+    .run();
+
+  const savedProduct = await c.env.DB.prepare(
+    "SELECT id FROM products WHERE tenant_id = ? AND external_variant_id = ?"
+  )
+    .bind(tenantId, parsed.data.externalVariantId)
+    .first<{ id: string }>();
+
+  if (savedProduct && parsed.data.assetIds.length > 0) {
+    const stmts: D1PreparedStatement[] = [
+      c.env.DB.prepare("DELETE FROM product_assets WHERE tenant_id = ? AND product_id = ?").bind(
+        tenantId,
+        savedProduct.id
+      ),
+    ];
+    parsed.data.assetIds.forEach((assetId, idx) => {
+      stmts.push(
+        c.env.DB.prepare(
+          `INSERT INTO product_assets (id, tenant_id, product_id, asset_id, sort_order)
+           SELECT ?, ?, ?, id, ? FROM assets WHERE tenant_id = ? AND id = ?`
+        ).bind(crypto.randomUUID(), tenantId, savedProduct.id, idx, tenantId, assetId)
+      );
+    });
+    await c.env.DB.batch(stmts);
+  }
+
+  return c.json({ ok: true, productId: savedProduct?.id ?? productId }, 201);
+});
+
+adminRoutes.get("/assets", async (c) => {
+  const tenantId = c.var.tenantId!;
+  const rows = await c.env.DB.prepare(
+    "SELECT * FROM assets WHERE tenant_id = ? ORDER BY created_at DESC"
+  )
+    .bind(tenantId)
+    .all();
+  return c.json({ assets: rows.results });
+});
+
+adminRoutes.post("/uploads/init", async (c) => {
+  const tenantId = c.var.tenantId!;
+  const body = await c.req.json().catch(() => null);
+  const parsed = InitUploadSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: { code: ErrorCode.BAD_REQUEST, message: "Invalid upload init payload", correlationId: c.var.correlationId } },
+      400
+    );
+  }
+
+  const [tenantRow, usageRow] = await Promise.all([
+    c.env.DB.prepare("SELECT storage_quota_bytes FROM tenants WHERE id = ?")
+      .bind(tenantId)
+      .first<{ storage_quota_bytes: number }>(),
+    c.env.DB.prepare(
+      "SELECT COALESCE(SUM(bytes), 0) AS used_bytes FROM assets WHERE tenant_id = ? AND state IN ('ready', 'pending')"
+    )
+      .bind(tenantId)
+      .first<{ used_bytes: number }>(),
+  ]);
+
+  const quota = tenantRow?.storage_quota_bytes ?? 0;
+  const used = usageRow?.used_bytes ?? 0;
+  if (used + parsed.data.expectedSize > quota) {
+    return c.json(
+      { error: { code: ErrorCode.CONFLICT, message: "Tenant storage quota exceeded", correlationId: c.var.correlationId } },
+      409
+    );
+  }
+
+  const assetId = crypto.randomUUID();
+  const uploadId = crypto.randomUUID();
+  const safeSlug = parsed.data.displayName.replace(/[^\w.\-]/g, "_").slice(0, 80);
+  const objectKey = `tenants/${tenantId}/assets/${assetId}/${safeSlug}`;
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const expiresAt = new Date(now.getTime() + 24 * 3600 * 1000).toISOString();
+
+  const multipart = await c.env.ASSETS.createMultipartUpload(objectKey, {
+    httpMetadata: {
+      contentType: parsed.data.contentType,
+      contentDisposition: `attachment; filename="${safeSlug}"`,
+    },
+  });
+
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `INSERT INTO assets (id, tenant_id, display_name, version, object_key, bytes, sha256, content_type, state, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`
+    ).bind(
+      assetId,
+      tenantId,
+      parsed.data.displayName,
+      parsed.data.version,
+      objectKey,
+      parsed.data.expectedSize,
+      parsed.data.sha256 ?? null,
+      parsed.data.contentType,
+      nowIso
+    ),
+    c.env.DB.prepare(
+      `INSERT INTO uploads (id, tenant_id, asset_id, r2_upload_id, expected_size, part_size, state, expires_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'initiated', ?, ?, ?)`
+    ).bind(
+      uploadId,
+      tenantId,
+      assetId,
+      multipart.uploadId,
+      parsed.data.expectedSize,
+      parsed.data.partSize,
+      expiresAt,
+      nowIso,
+      nowIso
+    ),
+  ]);
+
+  return c.json({
+    uploadId,
+    assetId,
+    partSize: parsed.data.partSize,
+    expiresAt,
+  });
+});
+
+adminRoutes.post("/uploads/:id/parts", async (c) => {
+  const tenantId = c.var.tenantId!;
+  const uploadId = c.req.param("id");
+  const body = await c.req.json().catch(() => null);
+  const parsed = SignUploadPartSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: { code: ErrorCode.BAD_REQUEST, message: "Invalid partNumber", correlationId: c.var.correlationId } },
+      400
+    );
+  }
+
+  const upload = await c.env.DB.prepare(
+    `SELECT u.r2_upload_id, u.state, u.expires_at, a.object_key
+     FROM uploads u
+     JOIN assets a ON a.id = u.asset_id AND a.tenant_id = u.tenant_id
+     WHERE u.tenant_id = ? AND u.id = ?`
+  )
+    .bind(tenantId, uploadId)
+    .first<{ r2_upload_id: string; state: string; expires_at: string; object_key: string }>();
+
+  if (!upload || upload.state !== "initiated" || upload.expires_at <= new Date().toISOString()) {
+    return c.json(
+      { error: { code: ErrorCode.NOT_FOUND, message: "Active upload not found", correlationId: c.var.correlationId } },
+      404
+    );
+  }
+
+  const signedUrl = await createPresignedR2UploadPartUrl(c.env, {
+    objectKey: upload.object_key,
+    uploadId: upload.r2_upload_id,
+    partNumber: parsed.data.partNumber,
+  });
+
+  return c.json({ signedUrl, partNumber: parsed.data.partNumber });
+});
+
+adminRoutes.post("/uploads/:id/complete", async (c) => {
+  const tenantId = c.var.tenantId!;
+  const uploadId = c.req.param("id");
+  const body = await c.req.json().catch(() => null);
+  const parsed = CompleteUploadSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: { code: ErrorCode.BAD_REQUEST, message: "Invalid parts list", correlationId: c.var.correlationId } },
+      400
+    );
+  }
+
+  const upload = await c.env.DB.prepare(
+    `SELECT u.id, u.asset_id, u.r2_upload_id, u.expected_size, u.state, a.object_key
+     FROM uploads u
+     JOIN assets a ON a.id = u.asset_id AND a.tenant_id = u.tenant_id
+     WHERE u.tenant_id = ? AND u.id = ?`
+  )
+    .bind(tenantId, uploadId)
+    .first<{
+      id: string;
+      asset_id: string;
+      r2_upload_id: string;
+      expected_size: number;
+      state: string;
+      object_key: string;
+    }>();
+
+  if (!upload || upload.state !== "initiated") {
+    return c.json(
+      { error: { code: ErrorCode.NOT_FOUND, message: "Upload not found or already finalized", correlationId: c.var.correlationId } },
+      404
+    );
+  }
+
+  const multipart = c.env.ASSETS.resumeMultipartUpload(upload.object_key, upload.r2_upload_id);
+  const sortedParts = [...parsed.data.parts].sort((a, b) => a.partNumber - b.partNumber);
+  const obj = await multipart.complete(sortedParts);
+
+  const nowIso = new Date().toISOString();
+  if (obj.size !== upload.expected_size) {
+    await c.env.DB.batch([
+      c.env.DB.prepare("UPDATE uploads SET state = 'failed', updated_at = ? WHERE id = ?").bind(nowIso, upload.id),
+      c.env.DB.prepare("UPDATE assets SET state = 'quarantined' WHERE id = ?").bind(upload.asset_id),
+    ]);
+    return c.json(
+      { error: { code: ErrorCode.CONFLICT, message: "Uploaded byte count mismatch; asset quarantined", correlationId: c.var.correlationId } },
+      409
+    );
+  }
+
+  await c.env.DB.batch([
+    c.env.DB.prepare("UPDATE uploads SET state = 'completed', updated_at = ? WHERE id = ?").bind(nowIso, upload.id),
+    c.env.DB.prepare("UPDATE assets SET state = 'ready', bytes = ? WHERE id = ?").bind(obj.size, upload.asset_id),
+  ]);
+
+  return c.json({ ok: true, assetId: upload.asset_id, bytes: obj.size });
+});
+
+adminRoutes.post("/uploads/:id/abort", async (c) => {
+  const tenantId = c.var.tenantId!;
+  const uploadId = c.req.param("id");
+  const upload = await c.env.DB.prepare(
+    `SELECT u.id, u.asset_id, u.r2_upload_id, u.state, a.object_key
+     FROM uploads u
+     JOIN assets a ON a.id = u.asset_id AND a.tenant_id = u.tenant_id
+     WHERE u.tenant_id = ? AND u.id = ?`
+  )
+    .bind(tenantId, uploadId)
+    .first<{ id: string; asset_id: string; r2_upload_id: string; state: string; object_key: string }>();
+
+  if (!upload || upload.state !== "initiated") {
+    return c.json(
+      { error: { code: ErrorCode.NOT_FOUND, message: "Active upload not found", correlationId: c.var.correlationId } },
+      404
+    );
+  }
+
+  const multipart = c.env.ASSETS.resumeMultipartUpload(upload.object_key, upload.r2_upload_id);
+  await multipart.abort().catch(() => {});
+
+  const nowIso = new Date().toISOString();
+  await c.env.DB.batch([
+    c.env.DB.prepare("UPDATE uploads SET state = 'aborted', updated_at = ? WHERE id = ?").bind(nowIso, upload.id),
+    c.env.DB.prepare("UPDATE assets SET state = 'archived' WHERE id = ?").bind(upload.asset_id),
+  ]);
+
+  return c.json({ ok: true });
+});
