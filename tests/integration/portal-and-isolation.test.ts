@@ -215,6 +215,93 @@ describe("integration: HTTP webhooks, OTP portal flow & tenant isolation", () =>
     );
     expect(crossTenantRes.status).toBe(404);
 
+    // Logout without CSRF header -> 403
+    const logoutNoCsrf = await worker.fetch(
+      new Request("https://api.example.com/api/admin/logout", {
+        method: "POST",
+        headers: { Cookie: cookiePair },
+      }),
+      env
+    );
+    expect(logoutNoCsrf.status).toBe(403);
+
+    // Logout with CSRF header -> 200 and revokes server-side session
+    const logoutOk = await worker.fetch(
+      new Request("https://api.example.com/api/admin/logout", {
+        method: "POST",
+        headers: {
+          "X-Requested-With": "fetch",
+          Cookie: cookiePair,
+        },
+      }),
+      env
+    );
+    expect(logoutOk.status).toBe(200);
+
+    // Retained old cookie must now be rejected (401)
+    const afterLogoutMe = await worker.fetch(
+      new Request("https://api.example.com/api/admin/me", {
+        headers: { Cookie: cookiePair },
+      }),
+      env
+    );
+    expect(afterLogoutMe.status).toBe(401);
+
+    // Missing signing key fails closed (503 on login)
+    const noSecretEnv = {
+      ...env,
+      ADMIN_SESSION_SECRET: undefined,
+      TOKEN_ENCRYPTION_KEY: undefined,
+    };
+    const noSecretLogin = await worker.fetch(
+      new Request("https://api.example.com/api/admin/login", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "fetch",
+        },
+        body: JSON.stringify({
+          email: "dev-operator@example.com",
+          password: env.ADMIN_PASSWORD,
+        }),
+      }),
+      noSecretEnv
+    );
+    expect(noSecretLogin.status).toBe(503);
+
+    // Cloudflare Access mode disables password login and returns Access logout redirectUrl
+    const accessEnv = {
+      ...env,
+      ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com",
+      ACCESS_AUDIENCE: "aud-123",
+    };
+    const accessLoginRes = await worker.fetch(
+      new Request("https://api.example.com/api/admin/login", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "fetch",
+        },
+        body: JSON.stringify({
+          email: "dev-operator@example.com",
+          password: env.ADMIN_PASSWORD,
+        }),
+      }),
+      accessEnv
+    );
+    expect(accessLoginRes.status).toBe(403);
+
+    const accessLogoutRes = await worker.fetch(
+      new Request("https://api.example.com/api/admin/logout", {
+        method: "POST",
+        headers: { "X-Requested-With": "fetch" },
+      }),
+      accessEnv
+    );
+    expect(accessLogoutRes.status).toBe(200);
+    const accessLogoutBody = (await accessLogoutRes.json()) as { redirectUrl?: string };
+    expect(accessLogoutBody.redirectUrl).toBe("https://team.cloudflareaccess.com/cdn-cgi/access/logout");
+
     // Seed portal token & OTP challenge for ord-a
     const rawToken = randomToken(32);
     const tokenHash = await sha256Hex(rawToken);

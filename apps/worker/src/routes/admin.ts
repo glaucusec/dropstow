@@ -24,8 +24,13 @@ export const adminRoutes = new Hono<{ Bindings: Env; Variables: AppVariables }>(
 
 const ADMIN_COOKIE_NAME = "dropstow_admin_session";
 
-function getAdminSessionSecret(env: Env): string {
-  return env.ADMIN_SESSION_SECRET ?? env.TOKEN_ENCRYPTION_KEY ?? "dev-admin-session-secret";
+function isCloudflareAccessMode(env: Env): boolean {
+  return Boolean(env.ACCESS_TEAM_DOMAIN?.trim() && env.ACCESS_AUDIENCE?.trim());
+}
+
+function getAdminSessionSecret(env: Env): string | null {
+  const raw = env.ADMIN_SESSION_SECRET?.trim() || env.TOKEN_ENCRYPTION_KEY?.trim() || "";
+  return raw.length > 0 ? raw : null;
 }
 
 async function checkAdminLoginRateLimit(db: D1Database, ip: string): Promise<boolean> {
@@ -56,6 +61,13 @@ adminRoutes.post("/login", async (c) => {
     );
   }
 
+  if (isCloudflareAccessMode(c.env)) {
+    return c.json(
+      { error: { code: ErrorCode.FORBIDDEN, message: "Password login is disabled when Cloudflare Access is active", correlationId: c.var.correlationId } },
+      403
+    );
+  }
+
   const clientIp = c.req.header("cf-connecting-ip") ?? "local";
   const allowed = await checkAdminLoginRateLimit(c.env.DB, clientIp);
   if (!allowed) {
@@ -65,9 +77,10 @@ adminRoutes.post("/login", async (c) => {
     );
   }
 
-  if (!c.env.ADMIN_EMAIL || !c.env.ADMIN_PASSWORD) {
+  const sessionSecret = getAdminSessionSecret(c.env);
+  if (!c.env.ADMIN_EMAIL || !c.env.ADMIN_PASSWORD || !sessionSecret) {
     return c.json(
-      { error: { code: ErrorCode.SERVICE_UNAVAILABLE, message: "Admin credentials are not configured", correlationId: c.var.correlationId } },
+      { error: { code: ErrorCode.SERVICE_UNAVAILABLE, message: "Admin authentication is not configured", correlationId: c.var.correlationId } },
       503
     );
   }
@@ -96,7 +109,18 @@ adminRoutes.post("/login", async (c) => {
 
   const adminEmail = c.env.ADMIN_EMAIL.trim().toLowerCase();
   const ttlSeconds = 12 * 3600;
-  const token = await signAdminSessionToken(getAdminSessionSecret(c.env), adminEmail, ttlSeconds);
+  const sessionId = crypto.randomUUID();
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const expiresAtIso = new Date(now.getTime() + ttlSeconds * 1000).toISOString();
+
+  await c.env.DB.prepare(
+    "INSERT INTO admin_sessions (id, email, expires_at, created_at) VALUES (?, ?, ?, ?)"
+  )
+    .bind(sessionId, adminEmail, expiresAtIso, nowIso)
+    .run();
+
+  const token = await signAdminSessionToken(sessionSecret, adminEmail, sessionId, ttlSeconds);
 
   setCookie(c, ADMIN_COOKIE_NAME, token, {
     httpOnly: true,
@@ -109,21 +133,62 @@ adminRoutes.post("/login", async (c) => {
   return c.json({ ok: true, email: adminEmail });
 });
 
-adminRoutes.post("/logout", (c) => {
+adminRoutes.post("/logout", async (c) => {
+  if (c.req.header("x-requested-with") !== "fetch") {
+    return c.json(
+      { error: { code: ErrorCode.FORBIDDEN, message: "Missing CSRF header", correlationId: c.var.correlationId } },
+      403
+    );
+  }
+
+  if (isCloudflareAccessMode(c.env)) {
+    deleteCookie(c, ADMIN_COOKIE_NAME, { path: "/" });
+    return c.json({
+      ok: true,
+      redirectUrl: `https://${c.env.ACCESS_TEAM_DOMAIN!.trim()}/cdn-cgi/access/logout`,
+    });
+  }
+
+  const sessionSecret = getAdminSessionSecret(c.env);
+  const sessionCookie = getCookie(c, ADMIN_COOKIE_NAME);
+  const claims = await verifyAdminSessionToken(sessionSecret, sessionCookie);
+  if (claims) {
+    await c.env.DB.prepare(
+      "UPDATE admin_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL"
+    )
+      .bind(new Date().toISOString(), claims.sessionId)
+      .run();
+  }
+
   deleteCookie(c, ADMIN_COOKIE_NAME, { path: "/" });
   return c.json({ ok: true });
 });
 
-// Admin Session Cookie or Cloudflare Access JWT + Tenant Membership middleware
+// Mutually exclusive Admin Auth: Cloudflare Access (when configured) OR revocable Dropstow session cookie
 adminRoutes.use("*", async (c, next) => {
-  const sessionCookie = getCookie(c, ADMIN_COOKIE_NAME);
-  const sessionClaims = await verifyAdminSessionToken(getAdminSessionSecret(c.env), sessionCookie);
+  let verifiedEmail: string | undefined;
 
-  const jwt =
-    c.req.header("cf-access-jwt-assertion") ?? getCookie(c, "CF_Authorization");
-  const accessClaims = sessionClaims ? null : await verifyCloudflareAccessJwt(jwt, c.env);
-
-  const verifiedEmail = sessionClaims?.email ?? accessClaims?.email;
+  if (isCloudflareAccessMode(c.env)) {
+    const jwt =
+      c.req.header("cf-access-jwt-assertion") ?? getCookie(c, "CF_Authorization");
+    const accessClaims = await verifyCloudflareAccessJwt(jwt, c.env);
+    verifiedEmail = accessClaims?.email;
+  } else {
+    const sessionSecret = getAdminSessionSecret(c.env);
+    const sessionCookie = getCookie(c, ADMIN_COOKIE_NAME);
+    const sessionClaims = await verifyAdminSessionToken(sessionSecret, sessionCookie);
+    if (sessionClaims) {
+      const nowIso = new Date().toISOString();
+      const activeSession = await c.env.DB.prepare(
+        "SELECT id FROM admin_sessions WHERE id = ? AND email = ? AND revoked_at IS NULL AND expires_at > ?"
+      )
+        .bind(sessionClaims.sessionId, sessionClaims.email, nowIso)
+        .first<{ id: string }>();
+      if (activeSession) {
+        verifiedEmail = sessionClaims.email;
+      }
+    }
+  }
 
   if (!verifiedEmail) {
     return c.json(

@@ -664,13 +664,31 @@ export function AdminApp() {
   }
 
   async function handleLogout() {
-    await fetch("/api/admin/logout", {
-      method: "POST",
-      headers: { "X-Requested-With": "fetch" },
-    }).catch(() => {});
-    setMe(null);
-    setOverview(null);
-    setSelectedOrder(null);
+    setError(null);
+    try {
+      const res = await fetch("/api/admin/logout", {
+        method: "POST",
+        headers: { "X-Requested-With": "fetch" },
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        redirectUrl?: string;
+        error?: { message?: string };
+      } | null;
+      if (!res.ok) {
+        setError(data?.error?.message ?? "Sign out failed. Please try again.");
+        return;
+      }
+      if (data?.redirectUrl) {
+        window.location.assign(data.redirectUrl);
+        return;
+      }
+      setMe(null);
+      setOverview(null);
+      setSelectedOrder(null);
+    } catch {
+      setError("Sign out failed due to a network error. Please try again.");
+    }
   }
 
   if (loading) {

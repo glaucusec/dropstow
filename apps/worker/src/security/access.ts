@@ -11,10 +11,16 @@ export async function constantTimeSecretMatch(a: string, b: string): Promise<boo
 export async function signAdminSessionToken(
   secret: string,
   email: string,
+  sessionId: string,
   ttlSeconds = 12 * 3600
 ): Promise<string> {
+  if (!secret) {
+    throw new Error("Admin session signing key is required");
+  }
   const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
-  const payloadB64 = toBase64Url(encoder.encode(JSON.stringify({ email: email.toLowerCase(), exp })));
+  const payloadB64 = toBase64Url(
+    encoder.encode(JSON.stringify({ email: email.toLowerCase(), jti: sessionId, exp }))
+  );
   const key = await crypto.subtle.importKey(
     "raw",
     encoder.encode(secret),
@@ -27,9 +33,9 @@ export async function signAdminSessionToken(
 }
 
 export async function verifyAdminSessionToken(
-  secret: string,
+  secret: string | null | undefined,
   token: string | undefined
-): Promise<{ email: string } | null> {
+): Promise<{ email: string; sessionId: string } | null> {
   if (!secret || !token) return null;
   const parts = token.split(".");
   if (parts.length !== 2) return null;
@@ -56,11 +62,12 @@ export async function verifyAdminSessionToken(
   try {
     const payload = JSON.parse(new TextDecoder().decode(fromBase64Url(payloadB64))) as {
       email?: string;
+      jti?: string;
       exp?: number;
     };
     const nowSec = Math.floor(Date.now() / 1000);
-    if (!payload.email || !payload.exp || payload.exp <= nowSec) return null;
-    return { email: payload.email.toLowerCase() };
+    if (!payload.email || !payload.jti || !payload.exp || payload.exp <= nowSec) return null;
+    return { email: payload.email.toLowerCase(), sessionId: payload.jti };
   } catch {
     return null;
   }

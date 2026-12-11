@@ -51,8 +51,10 @@ export class MockD1Database {
     this.sqlite = new DatabaseSync(":memory:");
     const m1 = readFileSync(resolve(process.cwd(), "migrations/0001_initial.sql"), "utf8");
     const m2 = readFileSync(resolve(process.cwd(), "migrations/0002_shopify_parity.sql"), "utf8");
+    const m3 = readFileSync(resolve(process.cwd(), "migrations/0003_admin_sessions.sql"), "utf8");
     this.sqlite.exec(m1);
     this.sqlite.exec(m2);
+    this.sqlite.exec(m3);
   }
 
   prepare(sql: string): D1PreparedStatement {
