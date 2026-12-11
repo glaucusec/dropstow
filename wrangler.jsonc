@@ -17,7 +17,9 @@
       "/webhooks/*",
       "/api/*",
       "/portal/*",
-      "/shopify/*"
+      "/shopify/*",
+      "/app",
+      "/app/*"
     ]
   },
   "vars": {

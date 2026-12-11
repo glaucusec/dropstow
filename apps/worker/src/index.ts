@@ -43,6 +43,26 @@ app.get("/access/:token", async (c) => {
   return c.text("Portal UI not built", 404);
 });
 
+// App Bridge needs the public Shopify client ID in the embedded page's HTML head.
+app.on("GET", ["/app", "/app/"], async (c, next) => {
+  if (!c.env.STATIC_ASSETS || !c.env.SHOPIFY_API_KEY || !c.req.query("host")) return next();
+
+  const assetUrl = new URL("/app/", c.req.url);
+  const response = await c.env.STATIC_ASSETS.fetch(new Request(assetUrl, c.req.raw));
+  if (!response.ok) return response;
+
+  const key = c.env.SHOPIFY_API_KEY.replace(/&/g, "&amp;").replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return new HTMLRewriter().on("head", {
+    element(head) {
+      head.prepend(
+        `<meta name="shopify-disabled-features" content="fetch"><meta name="shopify-api-key" content="${key}"><script src="https://cdn.shopify.com/shopifycloud/app-bridge.js"></script>`,
+        { html: true }
+      );
+    },
+  }).transform(response);
+});
+
 app.all("*", async (c) => {
   if (c.env.STATIC_ASSETS) {
     return c.env.STATIC_ASSETS.fetch(c.req.raw);
