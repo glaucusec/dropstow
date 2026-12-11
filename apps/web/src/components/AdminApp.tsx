@@ -117,6 +117,32 @@ interface ProductRow {
   access_limit?: number | null;
 }
 
+interface ProductMappingRow {
+  product_id: string;
+  asset_id: string;
+  display_name: string;
+  version: string;
+  bytes: number;
+  state: string;
+}
+
+interface InboxRow {
+  id: string;
+  topic: string;
+  event_key: string;
+  state: string;
+  attempts: number;
+  last_error: string | null;
+  received_at: string;
+}
+
+interface PolicyState {
+  entitlementExpiryDays: number;
+  maxDownloadSessionsPerAsset: number;
+  allowZeroPriceOrders: boolean;
+  grantPerQuantity: boolean;
+}
+
 interface EmailTemplateState {
   subject: string;
   heading: string;
@@ -131,6 +157,8 @@ export function AdminApp() {
   const [orders, setOrders] = React.useState<OrderRow[]>([]);
   const [selectedOrder, setSelectedOrder] = React.useState<OrderDetail | null>(null);
   const [products, setProducts] = React.useState<ProductRow[]>([]);
+  const [productMappings, setProductMappings] = React.useState<ProductMappingRow[]>([]);
+  const [inboxRows, setInboxRows] = React.useState<InboxRow[]>([]);
   const [assets, setAssets] = React.useState<AssetRow[]>([]);
   const [searchQ, setSearchQ] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
@@ -147,6 +175,19 @@ export function AdminApp() {
   // External link asset form
   const [extName, setExtName] = React.useState("");
   const [extUrl, setExtUrl] = React.useState("");
+
+  // Replace asset state
+  const [replaceSourceId, setReplaceSourceId] = React.useState<string | null>(null);
+  const [replaceTargetId, setReplaceTargetId] = React.useState("");
+  const [applyToExistingOrders, setApplyToExistingOrders] = React.useState(true);
+
+  // Store policy settings
+  const [policy, setPolicy] = React.useState<PolicyState>({
+    entitlementExpiryDays: 7,
+    maxDownloadSessionsPerAsset: 3,
+    allowZeroPriceOrders: true,
+    grantPerQuantity: false,
+  });
 
   // Email template settings
   const [emailTpl, setEmailTpl] = React.useState<EmailTemplateState>({
@@ -173,21 +214,38 @@ export function AdminApp() {
       }
       setMe(await meRes.json());
 
-      const [ovRes, ordRes, prodRes, assetRes, tplRes] = await Promise.all([
+      const [ovRes, ordRes, prodRes, assetRes, tplRes, polRes, inbRes] = await Promise.all([
         fetch("/api/admin/overview"),
         fetch(`/api/admin/orders?q=${encodeURIComponent(searchQ)}`),
         fetch("/api/admin/products"),
         fetch("/api/admin/assets"),
         fetch("/api/admin/settings/email-template"),
+        fetch("/api/admin/settings/policy"),
+        fetch("/api/admin/inbox"),
       ]);
 
       if (ovRes.ok) setOverview(await ovRes.json());
       if (ordRes.ok) setOrders(((await ordRes.json()) as { orders: OrderRow[] }).orders);
-      if (prodRes.ok) setProducts(((await prodRes.json()) as { products: ProductRow[] }).products);
+      if (prodRes.ok) {
+        const pData = (await prodRes.json()) as {
+          products: ProductRow[];
+          mappings: ProductMappingRow[];
+        };
+        setProducts(pData.products);
+        setProductMappings(pData.mappings ?? []);
+      }
       if (assetRes.ok) setAssets(((await assetRes.json()) as { assets: AssetRow[] }).assets);
       if (tplRes.ok) {
         const tplData = (await tplRes.json()) as { template: EmailTemplateState };
         setEmailTpl(tplData.template);
+      }
+      if (polRes.ok) {
+        const polData = (await polRes.json()) as { policy: PolicyState };
+        setPolicy(polData.policy);
+      }
+      if (inbRes.ok) {
+        const inbData = (await inbRes.json()) as { inbox: InboxRow[] };
+        setInboxRows(inbData.inbox ?? []);
       }
     } catch {
       setError("Failed to load admin data.");
@@ -369,6 +427,85 @@ export function AdminApp() {
       const data = await res.json().catch(() => null);
       setError(data?.error?.message ?? "Could not save email template.");
     }
+  }
+
+  async function handleSavePolicy(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    const res = await fetch("/api/admin/settings/policy", {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "fetch",
+      },
+      body: JSON.stringify(policy),
+    });
+    if (res.ok) {
+      setNotice("Store access policy saved.");
+    } else {
+      const data = await res.json().catch(() => null);
+      setError(data?.error?.message ?? "Could not save store policy.");
+    }
+  }
+
+  async function handleReplaceAsset(e: React.FormEvent) {
+    e.preventDefault();
+    if (!replaceSourceId || !replaceTargetId) return;
+    setError(null);
+    setNotice(null);
+    const res = await fetch(`/api/admin/assets/${encodeURIComponent(replaceSourceId)}/replace`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "fetch",
+      },
+      body: JSON.stringify({
+        newAssetId: replaceTargetId,
+        applyToExistingOrders,
+      }),
+    });
+    if (res.ok) {
+      setReplaceSourceId(null);
+      setReplaceTargetId("");
+      setNotice("Asset replaced successfully.");
+      await loadAll();
+    } else {
+      const data = await res.json().catch(() => null);
+      setError(data?.error?.message ?? "Asset replacement failed.");
+    }
+  }
+
+  async function handleRetryInbox(inboxId: string) {
+    setError(null);
+    setNotice(null);
+    const res = await fetch(`/api/admin/inbox/${encodeURIComponent(inboxId)}/retry`, {
+      method: "POST",
+      headers: { "X-Requested-With": "fetch" },
+    });
+    if (res.ok) {
+      setNotice("Webhook event re-queued for processing.");
+      await loadAll();
+    } else {
+      const data = await res.json().catch(() => null);
+      setError(data?.error?.message ?? "Retry failed.");
+    }
+  }
+
+  function handleEditVariant(p: ProductRow) {
+    setVariantId(p.external_variant_id);
+    setProductTitle(p.title);
+    setDeliveryMode(p.delivery_mode ?? "auto");
+    if (p.access_limit === 0) {
+      setLimitMode("unlimited");
+    } else if (p.access_limit && p.access_limit > 0) {
+      setLimitMode("custom");
+      setCustomLimit(String(p.access_limit));
+    } else {
+      setLimitMode("default");
+    }
+    const linked = productMappings.filter((m) => m.product_id === p.id).map((m) => m.asset_id);
+    setSelectedAssetIds(linked);
   }
 
   async function handleMultipartUpload(e: React.FormEvent) {
@@ -577,6 +714,65 @@ export function AdminApp() {
                           >
                             Inspect
                           </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Webhook Inbox &amp; DLQ</CardTitle>
+              <CardDescription>
+                Inspect incoming Shopify webhooks and replay failed or dead-lettered events.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {inboxRows.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No webhook events recorded yet.</p>
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Topic</TableHead>
+                      <TableHead>Event Key</TableHead>
+                      <TableHead>State</TableHead>
+                      <TableHead>Attempts</TableHead>
+                      <TableHead></TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {inboxRows.slice(0, 15).map((row) => (
+                      <TableRow key={row.id}>
+                        <TableCell className="font-mono text-xs">{row.topic}</TableCell>
+                        <TableCell className="font-mono text-xs">{row.event_key}</TableCell>
+                        <TableCell>
+                          <Badge
+                            variant={
+                              row.state === "processed"
+                                ? "success"
+                                : row.state === "failed" || row.state === "dlq"
+                                  ? "destructive"
+                                  : "warning"
+                            }
+                          >
+                            {row.state}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-xs">{row.attempts}</TableCell>
+                        <TableCell>
+                          {(row.state === "failed" || row.state === "dlq") && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => handleRetryInbox(row.id)}
+                            >
+                              Retry
+                            </Button>
+                          )}
                         </TableCell>
                       </TableRow>
                     ))}
@@ -874,33 +1070,48 @@ export function AdminApp() {
                   <TableRow>
                     <TableHead>Variant ID</TableHead>
                     <TableHead>Title</TableHead>
+                    <TableHead>Linked Assets</TableHead>
                     <TableHead>Fulfillment</TableHead>
                     <TableHead>Access Limit</TableHead>
                     <TableHead>Status</TableHead>
+                    <TableHead></TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {products.map((p) => (
-                    <TableRow key={p.id}>
-                      <TableCell className="font-mono text-xs">{p.external_variant_id}</TableCell>
-                      <TableCell>{p.title}</TableCell>
-                      <TableCell className="text-xs capitalize">
-                        {p.delivery_mode ?? "auto"}
-                      </TableCell>
-                      <TableCell className="text-xs">
-                        {p.access_limit === 0
-                          ? "Unlimited"
-                          : p.access_limit
-                            ? `${p.access_limit} sessions`
-                            : "Store default"}
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={p.active ? "success" : "secondary"}>
-                          {p.active ? "Active" : "Inactive"}
-                        </Badge>
-                      </TableCell>
-                    </TableRow>
-                  ))}
+                  {products.map((p) => {
+                    const linked = productMappings.filter((m) => m.product_id === p.id);
+                    return (
+                      <TableRow key={p.id}>
+                        <TableCell className="font-mono text-xs">{p.external_variant_id}</TableCell>
+                        <TableCell>{p.title}</TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                          {linked.length === 0
+                            ? "None"
+                            : linked.map((l) => l.display_name).join(", ")}
+                        </TableCell>
+                        <TableCell className="text-xs capitalize">
+                          {p.delivery_mode ?? "auto"}
+                        </TableCell>
+                        <TableCell className="text-xs">
+                          {p.access_limit === 0
+                            ? "Unlimited"
+                            : p.access_limit
+                              ? `${p.access_limit} sessions`
+                              : "Store default"}
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant={p.active ? "success" : "secondary"}>
+                            {p.active ? "Active" : "Inactive"}
+                          </Badge>
+                        </TableCell>
+                        <TableCell>
+                          <Button size="sm" variant="ghost" onClick={() => handleEditVariant(p)}>
+                            Edit
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
                 </TableBody>
               </Table>
             </CardContent>
@@ -1003,6 +1214,7 @@ export function AdminApp() {
                     <TableHead>Version</TableHead>
                     <TableHead>Size</TableHead>
                     <TableHead>State</TableHead>
+                    <TableHead></TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -1021,68 +1233,199 @@ export function AdminApp() {
                           {a.state}
                         </Badge>
                       </TableCell>
+                      <TableCell>
+                        {a.state === "ready" && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              setReplaceSourceId(a.id);
+                              setReplaceTargetId("");
+                            }}
+                          >
+                            Replace
+                          </Button>
+                        )}
+                      </TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
               </Table>
+
+              {replaceSourceId && (
+                <form
+                  onSubmit={handleReplaceAsset}
+                  className="mt-4 rounded-lg border bg-muted/30 p-4 space-y-3"
+                >
+                  <p className="text-xs font-semibold">
+                    Replace Asset (maps product &amp; optionally updates existing active orders)
+                  </p>
+                  <select
+                    className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm"
+                    value={replaceTargetId}
+                    onChange={(e) => setReplaceTargetId(e.target.value)}
+                    required
+                  >
+                    <option value="">— Select replacement ready asset —</option>
+                    {assets
+                      .filter((a) => a.state === "ready" && a.id !== replaceSourceId)
+                      .map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.display_name} ({a.version})
+                        </option>
+                      ))}
+                  </select>
+                  <label className="flex items-center gap-2 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={applyToExistingOrders}
+                      onChange={(e) => setApplyToExistingOrders(e.target.checked)}
+                    />
+                    Update existing active/pending customer links (Shopify behavior)
+                  </label>
+                  <div className="flex gap-2">
+                    <Button type="submit" size="sm">
+                      Confirm Replace
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setReplaceSourceId(null)}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                </form>
+              )}
             </CardContent>
           </Card>
         </div>
       )}
 
       {tab === "settings" && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base flex items-center gap-2">
-              <Mail className="h-4 w-4" /> Delivery Email Template
-            </CardTitle>
-            <CardDescription>
-              Customize the post-purchase email sent to customers. Supported variables:{" "}
-              <code>{"{{order_number}}"}</code>, <code>{"{{shop_name}}"}</code>,{" "}
-              <code>{"{{download_url}}"}</code>, <code>{"{{expires_at}}"}</code>,{" "}
-              <code>{"{{support_email}}"}</code>.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <form onSubmit={handleSaveEmailTemplate} className="space-y-4 max-w-2xl">
-              <div>
-                <label className="text-xs font-medium block mb-1">Email Subject</label>
-                <Input
-                  value={emailTpl.subject}
-                  onChange={(e) => setEmailTpl({ ...emailTpl, subject: e.target.value })}
-                  required
-                />
-              </div>
-              <div>
-                <label className="text-xs font-medium block mb-1">Heading</label>
-                <Input
-                  value={emailTpl.heading}
-                  onChange={(e) => setEmailTpl({ ...emailTpl, heading: e.target.value })}
-                  required
-                />
-              </div>
-              <div>
-                <label className="text-xs font-medium block mb-1">Body Copy</label>
-                <textarea
-                  rows={4}
-                  className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  value={emailTpl.bodyText}
-                  onChange={(e) => setEmailTpl({ ...emailTpl, bodyText: e.target.value })}
-                  required
-                />
-              </div>
-              <div>
-                <label className="text-xs font-medium block mb-1">Button Label</label>
-                <Input
-                  value={emailTpl.buttonText}
-                  onChange={(e) => setEmailTpl({ ...emailTpl, buttonText: e.target.value })}
-                  required
-                />
-              </div>
-              <Button type="submit">Save Email Template</Button>
-            </form>
-          </CardContent>
-        </Card>
+        <div className="grid gap-6 lg:grid-cols-2">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base flex items-center gap-2">
+                <Mail className="h-4 w-4" /> Delivery Email Template
+              </CardTitle>
+              <CardDescription>
+                Customize the post-purchase email sent to customers. Supported variables:{" "}
+                <code>{"{{order_number}}"}</code>, <code>{"{{shop_name}}"}</code>,{" "}
+                <code>{"{{download_url}}"}</code>, <code>{"{{expires_at}}"}</code>,{" "}
+                <code>{"{{support_email}}"}</code>.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <form onSubmit={handleSaveEmailTemplate} className="space-y-4">
+                <div>
+                  <label className="text-xs font-medium block mb-1">Email Subject</label>
+                  <Input
+                    value={emailTpl.subject}
+                    onChange={(e) => setEmailTpl({ ...emailTpl, subject: e.target.value })}
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium block mb-1">Heading</label>
+                  <Input
+                    value={emailTpl.heading}
+                    onChange={(e) => setEmailTpl({ ...emailTpl, heading: e.target.value })}
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium block mb-1">Body Copy</label>
+                  <textarea
+                    rows={4}
+                    className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    value={emailTpl.bodyText}
+                    onChange={(e) => setEmailTpl({ ...emailTpl, bodyText: e.target.value })}
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium block mb-1">Button Label</label>
+                  <Input
+                    value={emailTpl.buttonText}
+                    onChange={(e) => setEmailTpl({ ...emailTpl, buttonText: e.target.value })}
+                    required
+                  />
+                </div>
+                <Button type="submit">Save Email Template</Button>
+              </form>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Store Default Access Policy</CardTitle>
+              <CardDescription>
+                Default rules snapshotted onto new orders unless overridden per variant.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <form onSubmit={handleSavePolicy} className="space-y-4">
+                <div>
+                  <label className="text-xs font-medium block mb-1">
+                    Default Entitlement Expiry (days)
+                  </label>
+                  <Input
+                    type="number"
+                    min={1}
+                    max={365}
+                    value={policy.entitlementExpiryDays}
+                    onChange={(e) =>
+                      setPolicy({
+                        ...policy,
+                        entitlementExpiryDays: Math.max(1, parseInt(e.target.value, 10) || 7),
+                      })
+                    }
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium block mb-1">
+                    Default Max Download Sessions per Asset
+                  </label>
+                  <Input
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={policy.maxDownloadSessionsPerAsset}
+                    onChange={(e) =>
+                      setPolicy({
+                        ...policy,
+                        maxDownloadSessionsPerAsset: Math.max(1, parseInt(e.target.value, 10) || 3),
+                      })
+                    }
+                  />
+                </div>
+                <label className="flex items-center gap-2 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={policy.allowZeroPriceOrders}
+                    onChange={(e) =>
+                      setPolicy({ ...policy, allowZeroPriceOrders: e.target.checked })
+                    }
+                  />
+                  Allow $0.00 / 100% discounted paid orders
+                </label>
+                <label className="flex items-center gap-2 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={policy.grantPerQuantity}
+                    onChange={(e) =>
+                      setPolicy({ ...policy, grantPerQuantity: e.target.checked })
+                    }
+                  />
+                  Multiply download sessions by purchased quantity
+                </label>
+                <Button type="submit">Save Access Policy</Button>
+              </form>
+            </CardContent>
+          </Card>
+        </div>
       )}
 
       {tab === "onboarding" && (

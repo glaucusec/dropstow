@@ -12,6 +12,7 @@ import {
   ResetEntitlementSchema,
   RevokeEntitlementSchema,
   SignUploadPartSchema,
+  TenantPolicySchema,
 } from "@revsoliq/contracts";
 import { createPresignedR2UploadPartUrl } from "../integrations/r2.js";
 import { verifyCloudflareAccessJwt } from "../security/access.js";
@@ -794,6 +795,71 @@ adminRoutes.put("/settings/email-template", async (c) => {
     .run();
 
   return c.json({ ok: true, template: parsed.data });
+});
+
+adminRoutes.get("/settings/policy", async (c) => {
+  const tenantId = c.var.tenantId!;
+  const row = await c.env.DB.prepare("SELECT policy_json FROM tenants WHERE id = ?")
+    .bind(tenantId)
+    .first<{ policy_json: string }>();
+
+  const policy = TenantPolicySchema.parse(
+    row?.policy_json ? JSON.parse(row.policy_json) : {}
+  );
+  return c.json({ policy });
+});
+
+adminRoutes.put("/settings/policy", async (c) => {
+  const tenantId = c.var.tenantId!;
+  const body = await c.req.json().catch(() => null);
+  const parsed = TenantPolicySchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: { code: ErrorCode.BAD_REQUEST, message: "Invalid policy settings", correlationId: c.var.correlationId } },
+      400
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  await c.env.DB.prepare("UPDATE tenants SET policy_json = ?, updated_at = ? WHERE id = ?")
+    .bind(JSON.stringify(parsed.data), nowIso, tenantId)
+    .run();
+
+  return c.json({ ok: true, policy: parsed.data });
+});
+
+adminRoutes.get("/inbox", async (c) => {
+  const tenantId = c.var.tenantId!;
+  const rows = await c.env.DB.prepare(
+    `SELECT id, topic, event_key, state, attempts, last_error, received_at, processed_at
+     FROM webhook_inbox
+     WHERE tenant_id = ?
+     ORDER BY received_at DESC LIMIT 50`
+  )
+    .bind(tenantId)
+    .all();
+  return c.json({ inbox: rows.results });
+});
+
+adminRoutes.post("/inbox/:id/retry", async (c) => {
+  const tenantId = c.var.tenantId!;
+  const inboxId = c.req.param("id");
+  const res = await c.env.DB.prepare(
+    `UPDATE webhook_inbox SET state = 'pending', lease_until = NULL, last_error = NULL
+     WHERE tenant_id = ? AND id = ? AND state IN ('failed', 'dlq')`
+  )
+    .bind(tenantId, inboxId)
+    .run();
+
+  if ((res.meta?.changes ?? 0) === 0) {
+    return c.json(
+      { error: { code: ErrorCode.NOT_FOUND, message: "Failed or DLQ inbox event not found", correlationId: c.var.correlationId } },
+      404
+    );
+  }
+
+  await c.env.EVENT_QUEUE.send({ type: "process_inbox", inboxId, tenantId }).catch(() => {});
+  return c.json({ ok: true });
 });
 
 adminRoutes.post("/uploads/init", async (c) => {
